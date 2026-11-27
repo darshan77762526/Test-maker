@@ -103,6 +103,7 @@ async function initDatabase() {
       marking_scheme TEXT,
       key_overrides TEXT,
       target_batches TEXT DEFAULT '[]',
+      target_emails TEXT DEFAULT '[]',
       tab_switch_limit INTEGER DEFAULT 0,
       is_active INTEGER DEFAULT 1,
       window_start DATETIME,
@@ -159,6 +160,29 @@ async function initDatabase() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS custom_test_requests (
+      id TEXT PRIMARY KEY,
+      user_id INTEGER,
+      user_name TEXT,
+      user_email TEXT NOT NULL,
+      user_batch TEXT DEFAULT '',
+      day_key TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      file_size INTEGER DEFAULT 0,
+      preferred_title TEXT DEFAULT '',
+      preferred_duration INTEGER,
+      note TEXT NOT NULL,
+      status TEXT DEFAULT 'PENDING',
+      admin_note TEXT DEFAULT '',
+      published_test_id TEXT,
+      published_test_code TEXT,
+      published_test_title TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_req_email_day ON custom_test_requests(user_email, day_key);
+
     CREATE TABLE IF NOT EXISTS system_config (
       key TEXT PRIMARY KEY,
       value TEXT
@@ -185,6 +209,7 @@ async function initDatabase() {
   await query.exec(`ALTER TABLE tests ADD COLUMN marking_scheme TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN key_overrides TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN target_batches TEXT DEFAULT '[]'`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN target_emails TEXT DEFAULT '[]'`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN tab_switch_limit INTEGER DEFAULT 0`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN proctoring_photos TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN violations_json TEXT`).catch(() => {});

@@ -14,11 +14,149 @@ const {
 } = require('../utils/answerKeyEngine');
 const {
   parseTargetBatches,
-  isBatchAllowed,
+  parseTargetEmails,
+  isCandidateAllowedForTest,
   loadTestHtml,
-  loadTestGradingContext
+  loadTestGradingContext,
+  getIstDayKey,
+  saveLocalRequestPdf
 } = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
+
+const localRequestChunkStore = new Map();
+const MAX_PDF_BYTES = 20 * 1024 * 1024;
+const DAILY_PDF_LIMIT = 3;
+
+async function getStudentRequestUsage(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const dayKey = getIstDayKey();
+  const map = new Map();
+
+  const localRows = await query.all(
+    `SELECT * FROM custom_test_requests WHERE LOWER(user_email) = ? ORDER BY created_at DESC`,
+    [cleanEmail]
+  ).catch(() => []);
+  for (const r of localRows) map.set(String(r.id), r);
+
+  if (firebaseStore.isAvailable() && cleanEmail) {
+    const fbRows = await firebaseStore.getTestRequests(cleanEmail);
+    for (const r of fbRows) {
+      map.set(String(r.id), r);
+    }
+  }
+
+  const all = Array.from(map.values()).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+  const usedToday = all.filter(r => String(r.day_key || '') === dayKey).length;
+  return {
+    dayKey,
+    dailyLimit: DAILY_PDF_LIMIT,
+    usedToday,
+    remainingToday: Math.max(0, DAILY_PDF_LIMIT - usedToday),
+    requests: all
+  };
+}
+
+async function persistCustomPdfRequest({ user, fileName, pdfBase64, note, preferredTitle = '', preferredDuration = null }) {
+  const cleanEmail = (user.email || '').trim().toLowerCase();
+  const cleanNote = String(note || '').trim();
+  if (!cleanNote || cleanNote.length < 3) {
+    const err = new Error('Please describe how you want your test created in the Note box.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const usage = await getStudentRequestUsage(cleanEmail);
+  if (usage.usedToday >= DAILY_PDF_LIMIT) {
+    const err = new Error(`Daily limit reached (${DAILY_PDF_LIMIT}/day). You can submit another PDF request tomorrow (12:00 AM IST).`);
+    err.statusCode = 429;
+    throw err;
+  }
+
+  const cleanB64 = String(pdfBase64 || '')
+    .replace(/^data:application\/[^;]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (!cleanB64) {
+    const err = new Error('Please attach a valid PDF file.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pdfBuf = Buffer.from(cleanB64, 'base64');
+  if (pdfBuf.length === 0 || pdfBuf.length > MAX_PDF_BYTES) {
+    const err = new Error('PDF file is empty or exceeds the 20 MB maximum size.');
+    err.statusCode = 413;
+    throw err;
+  }
+  if (pdfBuf.slice(0, 5).toString('utf8') !== '%PDF-') {
+    const err = new Error('Only valid PDF documents (.pdf) are allowed.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const safeName = String(fileName || 'custom_test.pdf').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const nowIso = new Date().toISOString();
+  const durVal = preferredDuration ? (parseInt(preferredDuration, 10) || null) : null;
+  const prefTitleClean = String(preferredTitle || '').trim().slice(0, 140);
+
+  saveLocalRequestPdf(reqId, cleanB64);
+  if (firebaseStore.isAvailable()) {
+    await firebaseStore.saveRequestPdf(reqId, cleanB64);
+  }
+
+  const record = {
+    id: reqId,
+    user_id: user.id,
+    user_name: user.name || 'Candidate',
+    user_email: cleanEmail,
+    user_batch: user.batch || '',
+    day_key: usage.dayKey,
+    file_name: safeName,
+    file_size: pdfBuf.length,
+    preferred_title: prefTitleClean,
+    preferred_duration: durVal,
+    note: cleanNote.slice(0, 1500),
+    status: 'PENDING',
+    admin_note: '',
+    published_test_id: null,
+    published_test_code: null,
+    published_test_title: null,
+    created_at: nowIso,
+    updated_at: nowIso
+  };
+
+  await query.run(
+    `INSERT OR REPLACE INTO custom_test_requests
+     (id, user_id, user_name, user_email, user_batch, day_key, file_name, file_size, preferred_title, preferred_duration, note, status, admin_note, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', '', ?, ?)`,
+    [
+      record.id,
+      record.user_id,
+      record.user_name,
+      record.user_email,
+      record.user_batch,
+      record.day_key,
+      record.file_name,
+      record.file_size,
+      record.preferred_title,
+      record.preferred_duration,
+      record.note,
+      record.created_at,
+      record.updated_at
+    ]
+  ).catch(() => {});
+
+  if (firebaseStore.isAvailable()) {
+    await firebaseStore.saveTestRequest(record);
+  }
+
+  return {
+    request: record,
+    dailyLimit: DAILY_PDF_LIMIT,
+    usedToday: usage.usedToday + 1,
+    remainingToday: Math.max(0, DAILY_PDF_LIMIT - (usage.usedToday + 1))
+  };
+}
 
 function parseWindowDate(dateStr, clientOffsetMinutes) {
   if (!dateStr) return null;
@@ -485,8 +623,124 @@ router.get('/my-attempts/:submissionId/analysis', authenticate, async (req, res)
 });
 
 /**
+ * GET /api/tests/requests
+ * Candidate's custom PDF test requests + remaining daily quota (3/day)
+ */
+router.get('/requests', authenticate, async (req, res) => {
+  try {
+    const usage = await getStudentRequestUsage(req.user.email);
+    return res.json(usage);
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to retrieve custom test requests' });
+  }
+});
+
+/**
+ * POST /api/tests/requests
+ * Direct base64 PDF request submission (up to ~1.5 MB PDFs)
+ */
+router.post('/requests', authenticate, async (req, res) => {
+  try {
+    const { fileName, pdfBase64, note, preferredTitle, preferredDuration } = req.body || {};
+    const result = await persistCustomPdfRequest({
+      user: req.user,
+      fileName,
+      pdfBase64,
+      note,
+      preferredTitle,
+      preferredDuration
+    });
+    return res.status(201).json({
+      message: 'PDF and instructions sent to Administrator!',
+      ...result
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ error: error.message || 'Failed to submit PDF request' });
+  }
+});
+
+/**
+ * POST /api/tests/requests/chunk
+ * Chunked upload step for larger PDFs (up to 20 MB cleanly across serverless limits)
+ */
+router.post('/requests/chunk', authenticate, async (req, res) => {
+  try {
+    const usage = await getStudentRequestUsage(req.user.email);
+    if (usage.usedToday >= DAILY_PDF_LIMIT) {
+      return res.status(429).json({ error: `Daily limit reached (${DAILY_PDF_LIMIT}/day). Try again tomorrow (12:00 AM IST).` });
+    }
+    const { uploadId, chunkIndex, totalChunks, data } = req.body || {};
+    if (!uploadId || chunkIndex === undefined || !totalChunks || typeof data !== 'string') {
+      return res.status(400).json({ error: 'Invalid PDF chunk payload' });
+    }
+    if (Number(totalChunks) > 25) {
+      return res.status(413).json({ error: 'PDF exceeds maximum 20 MB allowed size' });
+    }
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.saveUploadChunk(uploadId, Number(chunkIndex), data);
+    } else {
+      if (!localRequestChunkStore.has(uploadId)) localRequestChunkStore.set(uploadId, {});
+      localRequestChunkStore.get(uploadId)[Number(chunkIndex)] = data;
+    }
+    return res.json({ ok: true, chunkIndex: Number(chunkIndex), totalChunks: Number(totalChunks) });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to upload PDF chunk' });
+  }
+});
+
+/**
+ * POST /api/tests/requests/finalize
+ * Reassemble PDF chunks and create student request
+ */
+router.post('/requests/finalize', authenticate, async (req, res) => {
+  const { uploadId, totalChunks, fileName, note, preferredTitle, preferredDuration } = req.body || {};
+  try {
+    if (!uploadId || !totalChunks) {
+      return res.status(400).json({ error: 'Missing PDF chunk upload parameters' });
+    }
+    let chunkMap = null;
+    if (firebaseStore.isAvailable()) {
+      chunkMap = await firebaseStore.getUploadChunks(uploadId);
+    } else {
+      chunkMap = localRequestChunkStore.get(uploadId);
+    }
+    if (!chunkMap) {
+      return res.status(400).json({ error: 'PDF upload chunks expired. Please retry.' });
+    }
+    const parts = [];
+    for (let i = 0; i < Number(totalChunks); i++) {
+      const part = Array.isArray(chunkMap) ? chunkMap[i] : chunkMap[String(i)];
+      if (typeof part !== 'string') {
+        return res.status(400).json({ error: `Missing PDF chunk ${i + 1} of ${totalChunks}` });
+      }
+      parts.push(part);
+    }
+    const result = await persistCustomPdfRequest({
+      user: req.user,
+      fileName,
+      pdfBase64: parts.join(''),
+      note,
+      preferredTitle,
+      preferredDuration
+    });
+    if (firebaseStore.isAvailable()) firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
+    else localRequestChunkStore.delete(uploadId);
+    return res.status(201).json({
+      message: 'PDF and instructions sent to Administrator!',
+      ...result
+    });
+  } catch (error) {
+    if (uploadId) {
+      if (firebaseStore.isAvailable()) firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
+      else localRequestChunkStore.delete(uploadId);
+    }
+    return res.status(error.statusCode || 500).json({ error: error.message || 'Failed to finalize PDF request' });
+  }
+});
+
+/**
  * GET /api/tests
- * Returns available tests for students with attempt status, batch filter & Window Scheduling
+ * Returns available tests for students with attempt status, batch/private-email filter & Window Scheduling
  */
 router.get('/', authenticate, async (req, res) => {
   try {
@@ -496,7 +750,7 @@ router.get('/', authenticate, async (req, res) => {
       const localRows = await query.all(
         `SELECT t.id, t.test_code, t.title, t.description, t.duration_minutes, 
                 t.total_questions, t.subjects, t.hide_results_student, t.allow_retake,
-                t.marking_scheme, t.key_overrides, t.target_batches, t.tab_switch_limit,
+                t.marking_scheme, t.key_overrides, t.target_batches, t.target_emails, t.tab_switch_limit,
                 t.window_start, t.window_end, t.created_at,
                 s.id AS submission_id, s.total_score, s.submitted_at
          FROM tests t
@@ -541,6 +795,7 @@ router.get('/', authenticate, async (req, res) => {
                 marking_scheme: fbt.marking_scheme || null,
                 key_overrides: fbt.key_overrides || null,
                 target_batches: fbt.target_batches || [],
+                target_emails: fbt.target_emails || [],
                 tab_switch_limit: fbt.tab_switch_limit || 0,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
@@ -556,6 +811,7 @@ router.get('/', authenticate, async (req, res) => {
               if (fbt.marking_scheme !== undefined) existing.marking_scheme = fbt.marking_scheme;
               if (fbt.key_overrides !== undefined) existing.key_overrides = fbt.key_overrides;
               if (fbt.target_batches !== undefined) existing.target_batches = fbt.target_batches;
+              if (fbt.target_emails !== undefined) existing.target_emails = fbt.target_emails;
               if (fbt.tab_switch_limit !== undefined) existing.tab_switch_limit = fbt.tab_switch_limit;
               if (fbt.duration_minutes) existing.duration_minutes = fbt.duration_minutes;
               if (fbt.title) existing.title = fbt.title;
@@ -572,10 +828,10 @@ router.get('/', authenticate, async (req, res) => {
       }
     }
 
-    // Batch / Classroom targeting filter for students
+    // Batch / Private-Student Email visibility filter
     const visibleTests = req.user.role === 'ADMIN'
       ? tests
-      : tests.filter(t => isBatchAllowed(req.user.batch, t.target_batches));
+      : tests.filter(t => isCandidateAllowedForTest(req.user, t));
 
     const clientTz = req.headers['x-timezone-offset'] || req.query.tz;
     const now = new Date();
@@ -599,6 +855,7 @@ router.get('/', authenticate, async (req, res) => {
       }
 
       const targetBatches = parseTargetBatches(t.target_batches);
+      const targetEmails = parseTargetEmails(t.target_emails);
       const scheme = resolveMarkingScheme(t.marking_scheme);
 
       return {
@@ -613,6 +870,7 @@ router.get('/', authenticate, async (req, res) => {
         allowRetake: t.allow_retake !== 0,
         markingScheme: scheme,
         targetBatches,
+        isPrivateForCandidate: targetEmails.length > 0,
         tabSwitchLimit: Number(t.tab_switch_limit) || 0,
         createdAt: t.created_at,
         windowStart: t.window_start || null,
@@ -780,8 +1038,8 @@ router.get('/:id/run', authenticate, async (req, res) => {
       return res.status(404).send('<h3>Test not found or currently paused.</h3>');
     }
 
-    if (req.user.role !== 'ADMIN' && !isBatchAllowed(req.user.batch, test.target_batches)) {
-      return res.status(403).send(renderWindowNotice('UPCOMING', `${test.title} (Restricted to Specific Batch)`, new Date().toISOString()));
+    if (!isCandidateAllowedForTest(req.user, test)) {
+      return res.status(403).send(renderWindowNotice('UPCOMING', `${test.title} (Restricted / Assigned Paper)`, new Date().toISOString()));
     }
 
     const isRetake = req.query.retake === '1' || req.query.retake === 'true';

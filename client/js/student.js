@@ -36,6 +36,7 @@ window.StudentModule = {
         if (target === 'student-tab-catalog') this.loadCatalog();
         if (target === 'student-tab-history') this.loadAttempts();
         if (target === 'student-tab-bookmarks') this.loadBookmarks();
+        if (target === 'student-tab-requests') this.loadRequests();
       });
     });
   },
@@ -44,8 +45,16 @@ window.StudentModule = {
     document.getElementById('btn-refresh-tests')?.addEventListener('click', () => this.loadCatalog());
     document.getElementById('btn-refresh-history')?.addEventListener('click', () => this.loadAttempts());
     document.getElementById('btn-refresh-bookmarks')?.addEventListener('click', () => this.loadBookmarks());
+    document.getElementById('btn-refresh-requests')?.addEventListener('click', () => this.loadRequests());
     document.getElementById('bm-subject-filter')?.addEventListener('change', () => this.renderBookmarks());
     document.getElementById('bm-wrong-only')?.addEventListener('change', () => this.renderBookmarks());
+
+    document.getElementById('req-pdf-file')?.addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      const lbl = document.getElementById('req-pdf-name');
+      if (lbl) lbl.innerText = f ? `${f.name} (${(f.size / 1024 / 1024).toFixed(2)} MB)` : 'No PDF selected yet';
+    });
+    document.getElementById('form-custom-pdf-request')?.addEventListener('submit', (e) => this.submitPdfRequest(e));
 
     document.getElementById('btn-close-stu-ana')?.addEventListener('click', () => {
       document.getElementById('modal-student-analysis')?.classList.add('hidden');
@@ -152,6 +161,10 @@ window.StudentModule = {
 
       const batchBadge = (test.targetBatches && test.targetBatches.length > 0)
         ? `<span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold">${this.escHtml(test.targetBatches.join(', '))}</span>`
+        : '';
+
+      const privateBadge = test.isPrivateForCandidate
+        ? `<span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold"><i class="fa-solid fa-user-lock mr-1"></i>Personal Test</span>`
         : '';
 
       const strictBadge = test.tabSwitchLimit > 0
@@ -265,6 +278,7 @@ window.StudentModule = {
               ${subjectBadges}
               <span class="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200 text-[11px] font-medium">${test.totalQuestions} Questions</span>
               ${batchBadge}
+              ${privateBadge}
               ${strictBadge}
             </div>
           </div>
@@ -570,6 +584,161 @@ window.StudentModule = {
       App.toast('Removed from Mistake Notebook', 'info');
     } catch (e) {
       App.toast(e.message, 'error');
+    }
+  },
+
+  async readFileAsBase64(file) {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    const sliceSize = 32768;
+    for (let i = 0; i < bytes.length; i += sliceSize) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + sliceSize));
+    }
+    return btoa(bin);
+  },
+
+  setReqProgress(visible, label = '', pct = 0) {
+    const box = document.getElementById('req-progress-box');
+    const lbl = document.getElementById('req-progress-label');
+    const pctEl = document.getElementById('req-progress-pct');
+    const bar = document.getElementById('req-progress-bar');
+    if (!box) return;
+    if (!visible) { box.classList.add('hidden'); return; }
+    box.classList.remove('hidden');
+    if (lbl) lbl.innerText = label;
+    if (pctEl) pctEl.innerText = `${pct}%`;
+    if (bar) bar.style.width = `${pct}%`;
+  },
+
+  async loadRequests() {
+    const listEl = document.getElementById('student-requests-list');
+    const badgeEl = document.getElementById('req-quota-badge');
+    const btnEl = document.getElementById('btn-submit-pdf-request');
+    if (!listEl) return;
+    listEl.innerHTML = `<div class="py-8 text-center text-slate-400 text-xs"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Loading your requests...</div>`;
+
+    try {
+      const res = await App.apiFetch('/api/tests/requests');
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load requests');
+
+      const rem = data.remainingToday ?? 3;
+      const limit = data.dailyLimit ?? 3;
+      if (badgeEl) {
+        badgeEl.innerText = `${rem} / ${limit} Left Today`;
+        badgeEl.className = rem > 0
+          ? 'px-2.5 py-1 rounded-full bg-sky-50 text-sky-800 border border-sky-200 font-extrabold text-[11px] whitespace-nowrap'
+          : 'px-2.5 py-1 rounded-full bg-red-50 text-red-700 border border-red-200 font-extrabold text-[11px] whitespace-nowrap';
+      }
+      if (btnEl) btnEl.disabled = rem <= 0;
+
+      const list = data.requests || [];
+      if (list.length === 0) {
+        listEl.innerHTML = `<div class="py-10 text-center text-slate-400 text-xs">You have not sent any custom PDF test requests yet.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = list.map(r => {
+        const st = String(r.status || 'PENDING').toUpperCase();
+        let pill = `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">Pending Review</span>`;
+        if (st === 'PUBLISHED') pill = `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Ready &amp; Assigned</span>`;
+        else if (st === 'REJECTED') pill = `<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold text-[10px]">Declined</span>`;
+
+        const launchBtn = (st === 'PUBLISHED' && r.published_test_id)
+          ? `<button type="button" onclick="App.launchTestWindow('${this.escHtml(r.published_test_id)}', false)" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold">Start Custom Test →</button>`
+          : '';
+
+        const sizeMb = r.file_size ? `${(r.file_size / 1024 / 1024).toFixed(2)} MB` : '';
+        return `
+          <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
+                ${pill}
+                <span class="font-bold text-slate-900">${this.escHtml(r.preferred_title || r.file_name)}</span>
+                ${sizeMb ? `<span class="text-[10px] text-slate-500 font-mono">(${sizeMb})</span>` : ''}
+              </div>
+              <span class="text-[10px] text-slate-400">${new Date(r.created_at).toLocaleDateString()} ${new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            </div>
+            <div class="text-[11px] text-slate-700 bg-white border border-slate-200 rounded-lg p-2.5">${this.escHtml(r.note)}</div>
+            ${r.admin_note ? `<div class="text-[11px] text-sky-900 bg-sky-50 border border-sky-200 rounded-lg p-2"><strong>Admin Note:</strong> ${this.escHtml(r.admin_note)}</div>` : ''}
+            ${launchBtn ? `<div class="pt-1 flex justify-end">${launchBtn}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      listEl.innerHTML = `<div class="py-8 text-center text-red-500 text-xs">${this.escHtml(err.message)}</div>`;
+    }
+  },
+
+  async submitPdfRequest(e) {
+    e.preventDefault();
+    const fileInput = document.getElementById('req-pdf-file');
+    const file = fileInput?.files?.[0];
+    const note = document.getElementById('req-note')?.value.trim();
+    const preferredTitle = document.getElementById('req-title')?.value.trim() || '';
+    const preferredDuration = document.getElementById('req-duration')?.value.trim() || '';
+
+    if (!file) { App.toast('Please attach a PDF file.', 'error'); return; }
+    if (!file.name.toLowerCase().endsWith('.pdf') && file.type !== 'application/pdf') {
+      App.toast('Only .pdf files are supported.', 'error'); return;
+    }
+    if (file.size > 20 * 1024 * 1024) { App.toast('PDF exceeds 20 MB maximum limit.', 'error'); return; }
+    if (!note || note.length < 3) { App.toast('Please enter instructions explaining how you want this test made.', 'error'); return; }
+
+    const btn = document.getElementById('btn-submit-pdf-request');
+    btn.disabled = true;
+    this.setReqProgress(true, 'Reading PDF...', 15);
+
+    try {
+      const pdfBase64 = await this.readFileAsBase64(file);
+      let resData = null;
+
+      if (pdfBase64.length <= 1600000) {
+        this.setReqProgress(true, 'Sending PDF & instructions to Admin...', 65);
+        const res = await App.apiFetch('/api/tests/requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fileName: file.name, pdfBase64, note, preferredTitle, preferredDuration })
+        });
+        resData = await App.safeJson(res);
+        if (!res.ok) throw new Error(resData.error || 'Failed to submit PDF');
+      } else {
+        const chunkSize = 1200000;
+        const totalChunks = Math.ceil(pdfBase64.length / chunkSize);
+        const uploadId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+        for (let i = 0; i < totalChunks; i++) {
+          const pct = 25 + Math.round(((i + 1) / totalChunks) * 60);
+          this.setReqProgress(true, `Uploading PDF part ${i + 1} of ${totalChunks}...`, pct);
+          const cRes = await App.apiFetch('/api/tests/requests/chunk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uploadId, chunkIndex: i, totalChunks, data: pdfBase64.slice(i * chunkSize, (i + 1) * chunkSize) })
+          });
+          const cJson = await App.safeJson(cRes);
+          if (!cRes.ok) throw new Error(cJson.error || `Chunk ${i + 1} failed`);
+        }
+        this.setReqProgress(true, 'Finalizing custom request...', 92);
+        const fRes = await App.apiFetch('/api/tests/requests/finalize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uploadId, totalChunks, fileName: file.name, note, preferredTitle, preferredDuration })
+        });
+        resData = await App.safeJson(fRes);
+        if (!fRes.ok) throw new Error(resData.error || 'Finalize failed');
+      }
+
+      this.setReqProgress(true, 'Submitted!', 100);
+      App.toast(resData.message || 'PDF sent to Admin!', 'success');
+      document.getElementById('form-custom-pdf-request')?.reset();
+      const lbl = document.getElementById('req-pdf-name');
+      if (lbl) lbl.innerText = 'No PDF selected yet';
+      await this.loadRequests();
+    } catch (err) {
+      App.toast(err.message || 'Upload failed', 'error');
+    } finally {
+      this.setReqProgress(false);
+      btn.disabled = false;
     }
   }
 };

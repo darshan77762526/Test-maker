@@ -687,6 +687,83 @@ const firebaseStore = {
     const eKey = safeKey(email);
     if (!rtdb || !eKey || !bookmarkId) return;
     await rtdb.ref(`cbt/bookmarks/${eKey}/${safeKey(bookmarkId)}`).remove();
+  },
+
+  // Student Custom PDF Test Requests & Stored PDFs
+  async saveRequestPdf(requestId, base64Str) {
+    const rtdb = initFirebase();
+    if (!rtdb || !requestId || !base64Str) return;
+    const chunks = splitChunks(base64Str, 1500000);
+    await rtdb.ref(`cbt/request_pdfs/${safeKey(requestId)}`).set({
+      chunks,
+      chunkCount: chunks.length,
+      updatedAt: new Date().toISOString()
+    });
+  },
+
+  async getRequestPdf(requestId) {
+    const rtdb = initFirebase();
+    if (!rtdb || !requestId) return null;
+    try {
+      const snap = await rtdb.ref(`cbt/request_pdfs/${safeKey(requestId)}`).once('value');
+      if (!snap.exists()) return null;
+      const val = snap.val();
+      if (Array.isArray(val.chunks)) return val.chunks.join('');
+      return val.base64 || null;
+    } catch (e) {
+      return null;
+    }
+  },
+
+  async deleteRequestPdf(requestId) {
+    const rtdb = initFirebase();
+    if (!rtdb || !requestId) return;
+    await rtdb.ref(`cbt/request_pdfs/${safeKey(requestId)}`).remove().catch(() => {});
+  },
+
+  async saveTestRequest(request) {
+    const rtdb = initFirebase();
+    if (!rtdb || !request || !request.id) return;
+    await rtdb.ref(`cbt/test_requests/${safeKey(request.id)}`).set({
+      ...request,
+      updatedAt: new Date().toISOString()
+    });
+  },
+
+  async updateTestRequest(requestId, patch) {
+    const rtdb = initFirebase();
+    if (!rtdb || !requestId || !patch) return;
+    await rtdb.ref(`cbt/test_requests/${safeKey(requestId)}`).update({
+      ...patch,
+      updatedAt: new Date().toISOString()
+    });
+  },
+
+  async getTestRequests(email = null) {
+    const rtdb = initFirebase();
+    if (!rtdb) return [];
+    try {
+      const snap = await rtdb.ref('cbt/test_requests').once('value');
+      const val = snap.val();
+      if (!val) return [];
+      let list = Object.values(val);
+      if (email) {
+        const clean = String(email).trim().toLowerCase();
+        list = list.filter(r => String(r.user_email || '').trim().toLowerCase() === clean);
+      }
+      return list.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    } catch (e) {
+      return [];
+    }
+  },
+
+  async deleteTestRequest(requestId) {
+    const rtdb = initFirebase();
+    if (!rtdb || !requestId) return;
+    await Promise.all([
+      rtdb.ref(`cbt/test_requests/${safeKey(requestId)}`).remove().catch(() => {}),
+      rtdb.ref(`cbt/request_pdfs/${safeKey(requestId)}`).remove().catch(() => {})
+    ]);
   }
 };
 

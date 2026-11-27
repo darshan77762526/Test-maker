@@ -8,6 +8,7 @@ window.AdminModule = {
   selectedUploadFile: null,
   testsCache: [],
   studentsCache: [],
+  requestsCache: [],
 
   init() {
     this.bindTabs();
@@ -37,6 +38,7 @@ window.AdminModule = {
         if (target === 'admin-tab-results') this.loadResults();
         if (target === 'admin-tab-tests') this.loadTests();
         if (target === 'admin-tab-students') this.loadStudents();
+        if (target === 'admin-tab-requests') this.loadRequests();
         if (target === 'admin-tab-broadcast') this.loadBroadcast();
       });
     });
@@ -46,6 +48,12 @@ window.AdminModule = {
     document.getElementById('btn-refresh-sessions')?.addEventListener('click', () => this.loadSessions());
     document.getElementById('btn-refresh-results')?.addEventListener('click', () => this.loadResults());
     document.getElementById('btn-refresh-students')?.addEventListener('click', () => this.loadStudents());
+    document.getElementById('btn-refresh-admin-requests')?.addEventListener('click', () => this.loadRequests());
+    document.getElementById('btn-clear-fulfill')?.addEventListener('click', () => {
+      document.getElementById('upload-fulfilled-request-id').value = '';
+      document.getElementById('upload-target-emails').value = '';
+      document.getElementById('upload-fulfill-banner')?.classList.add('hidden');
+    });
     document.getElementById('admin-student-search')?.addEventListener('input', (e) => this.renderStudents(e.target.value));
 
     document.getElementById('btn-admin-export-csv')?.addEventListener('click', async () => {
@@ -132,6 +140,8 @@ window.AdminModule = {
         const markingScheme = this.readMarkingScheme('edit-test');
         const targetBatches = (document.getElementById('edit-test-batches')?.value || '')
           .split(',').map(x => x.trim()).filter(Boolean);
+        const targetEmails = (document.getElementById('edit-test-emails')?.value || '')
+          .split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean);
         const wStartRaw = document.getElementById('edit-test-wstart').value;
         const wEndRaw = document.getElementById('edit-test-wend').value;
         const toIso = (val) => {
@@ -156,6 +166,7 @@ window.AdminModule = {
               allowRetake,
               markingScheme,
               targetBatches,
+              targetEmails,
               tabSwitchLimit,
               windowStart: toIso(wStartRaw),
               windowEnd: toIso(wEndRaw)
@@ -325,6 +336,9 @@ window.AdminModule = {
           const allowRetake = allowRetakeRadio ? allowRetakeRadio.value : '1';
           const markingScheme = this.readMarkingScheme('upload');
           const targetBatches = this.readUploadBatches();
+          const targetEmails = (document.getElementById('upload-target-emails')?.value || '')
+            .split(/[,;\s]+/).map(x => x.trim().toLowerCase()).filter(Boolean);
+          const fulfilledRequestId = document.getElementById('upload-fulfilled-request-id')?.value.trim() || null;
           const tabSwitchLimit = Number(document.getElementById('upload-tab-limit')?.value || 0);
 
           const toIsoUtc = (val) => {
@@ -345,6 +359,8 @@ window.AdminModule = {
             allowRetake,
             markingScheme,
             targetBatches,
+            targetEmails,
+            fulfilledRequestId,
             tabSwitchLimit,
             windowStart,
             windowEnd
@@ -418,6 +434,8 @@ window.AdminModule = {
           this.setUploadProgress(true, 'Published successfully!', 100);
           App.toast('Test paper successfully published and parsed!', 'success');
           form.reset();
+          document.getElementById('upload-fulfilled-request-id').value = '';
+          document.getElementById('upload-fulfill-banner')?.classList.add('hidden');
           updateSelectedFile(null);
 
           this.loadStats();
@@ -536,6 +554,12 @@ window.AdminModule = {
         document.getElementById('stat-total-students').innerText = data.totalStudents;
         document.getElementById('stat-total-tests').innerText = data.totalTests;
         document.getElementById('stat-total-submissions').innerText = data.totalSubmissions;
+        const badge = document.getElementById('admin-requests-badge');
+        if (badge) {
+          const pCount = Number(data.pendingRequestsCount) || 0;
+          badge.innerText = pCount;
+          badge.classList.toggle('hidden', pCount <= 0);
+        }
       }
     } catch (e) {}
   },
@@ -789,6 +813,9 @@ window.AdminModule = {
         const batchChip = (t.targetBatches && t.targetBatches.length > 0)
           ? `<span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-bold text-[10px]">${t.targetBatches.join(', ')}</span>`
           : `<span class="px-2 py-0.5 rounded bg-slate-50 text-slate-500 border border-slate-200 text-[10px]">All Batches</span>`;
+        const emailChip = (t.targetEmails && t.targetEmails.length > 0)
+          ? `<span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">Private: ${t.targetEmails.join(', ')}</span>`
+          : '';
 
         let windowBadge = '<span class="text-slate-400">Anytime</span>';
         if (t.windowStart || t.windowEnd) {
@@ -805,7 +832,7 @@ window.AdminModule = {
             </td>
             <td class="py-3 px-4">
               <div class="font-bold text-slate-900">${t.title}</div>
-              <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-1.5 items-center">${windowBadge} ${batchChip}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-1.5 items-center">${windowBadge} ${batchChip} ${emailChip}</div>
             </td>
             <td class="py-3 px-4 text-center font-medium">${t.totalQuestions} Qs</td>
             <td class="py-3 px-4 text-center font-medium">${t.durationMinutes}m</td>
@@ -857,6 +884,7 @@ window.AdminModule = {
     document.getElementById('edit-test-wstart').value = toLocalInput(test.windowStart);
     document.getElementById('edit-test-wend').value = toLocalInput(test.windowEnd);
     document.getElementById('edit-test-batches').value = (test.targetBatches || []).join(', ');
+    document.getElementById('edit-test-emails').value = (test.targetEmails || []).join(', ');
     document.getElementById('edit-test-tab-limit').value = String(test.tabSwitchLimit || 0);
 
     const ms = test.markingScheme || { template: 'jee_main' };
@@ -1126,6 +1154,140 @@ window.AdminModule = {
       App.toast(data.message, 'success');
       this.loadStudents();
       this.loadStats();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+  },
+
+  async loadRequests() {
+    const tbody = document.getElementById('table-requests-body');
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-slate-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Loading PDF requests...</td></tr>`;
+    try {
+      const res = await fetch('/api/admin/requests', { headers: { 'Authorization': 'Bearer ' + App.token } });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load requests');
+      const list = data.requests || [];
+      this.requestsCache = list;
+
+      const badge = document.getElementById('admin-requests-badge');
+      if (badge) {
+        const pCount = Number(data.pendingCount) || 0;
+        badge.innerText = pCount;
+        badge.classList.toggle('hidden', pCount <= 0);
+      }
+
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-slate-400">No custom PDF test requests received yet.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map(r => {
+        const st = String(r.status || 'PENDING').toUpperCase();
+        let pill = `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[10px]">Pending</span>`;
+        if (st === 'PUBLISHED') pill = `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">Published</span>`;
+        else if (st === 'REJECTED') pill = `<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold text-[10px]">Declined</span>`;
+        const sizeMb = r.file_size ? `${(r.file_size / 1024 / 1024).toFixed(2)} MB` : '';
+
+        return `
+          <tr class="hover:bg-slate-50 align-top">
+            <td class="py-3 px-4">
+              <div class="font-bold text-slate-900">${r.user_name || 'Candidate'}</div>
+              <div class="text-[11px] text-slate-500">${r.user_email}</div>
+              <div class="text-[10px] text-slate-400 mt-0.5">${new Date(r.created_at).toLocaleDateString()} ${new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+            </td>
+            <td class="py-3 px-4">
+              <div class="font-mono font-bold text-slate-800 text-[11px]">${r.file_name}</div>
+              ${sizeMb ? `<div class="text-[10px] text-slate-400">${sizeMb}</div>` : ''}
+              ${r.preferred_title ? `<div class="text-[10px] text-sky-700 font-semibold mt-0.5">Title: ${r.preferred_title}</div>` : ''}
+              ${r.preferred_duration ? `<div class="text-[10px] text-slate-500">Dur: ${r.preferred_duration}m</div>` : ''}
+            </td>
+            <td class="py-3 px-4 max-w-xs">
+              <div class="text-[11px] text-slate-700 whitespace-pre-wrap">${r.note}</div>
+              ${r.published_test_code ? `<div class="text-[10px] text-emerald-700 font-bold mt-1">Assigned Test: ${r.published_test_code}</div>` : ''}
+            </td>
+            <td class="py-3 px-4 text-center">${pill}</td>
+            <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+              <button onclick="AdminModule.downloadRequestPdf('${r.id}', '${(r.file_name || 'request.pdf').replace(/'/g, '')}')" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Download PDF</button>
+              <button onclick="AdminModule.fulfillRequest('${r.id}')" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded">Publish for Student</button>
+              <button onclick="AdminModule.declineRequest('${r.id}')" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">Decline</button>
+              <button onclick="AdminModule.deleteRequest('${r.id}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+    }
+  },
+
+  async downloadRequestPdf(reqId, fileName) {
+    try {
+      const res = await fetch(`/api/admin/requests/${encodeURIComponent(reqId)}/pdf`, {
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      if (!res.ok) {
+        const d = await App.safeJson(res);
+        throw new Error(d.error || 'Failed to download PDF');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName || 'request.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+  },
+
+  fulfillRequest(reqId) {
+    const r = (this.requestsCache || []).find(x => String(x.id) === String(reqId));
+    if (!r) return;
+    document.querySelector('[data-target="admin-tab-upload"]')?.click();
+    document.getElementById('upload-fulfilled-request-id').value = r.id;
+    document.getElementById('upload-target-emails').value = r.user_email || '';
+    if (r.preferred_title) document.getElementById('upload-title').value = r.preferred_title;
+    if (r.preferred_duration) document.getElementById('upload-duration').value = r.preferred_duration;
+    const banner = document.getElementById('upload-fulfill-banner');
+    const txt = document.getElementById('upload-fulfill-text');
+    if (txt) txt.innerText = `Creating private test for ${r.user_name || r.user_email} (${r.user_email}) — Note: "${String(r.note || '').slice(0, 90)}"`;
+    if (banner) banner.classList.remove('hidden');
+    App.toast(`Linked upload to ${r.user_email}. Choose converted CBT HTML and publish!`, 'info');
+  },
+
+  async declineRequest(reqId) {
+    const adminNote = prompt('Optional reason / note for candidate (cancel to abort):');
+    if (adminNote === null) return;
+    try {
+      const res = await fetch(`/api/admin/requests/${encodeURIComponent(reqId)}`, {
+        method: 'PATCH',
+        headers: { 'Authorization': 'Bearer ' + App.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'REJECTED', adminNote })
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error);
+      App.toast('Request marked as declined', 'info');
+      this.loadRequests();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+  },
+
+  async deleteRequest(reqId) {
+    if (!confirm('Permanently delete this custom PDF request and free stored PDF data?')) return;
+    try {
+      const res = await fetch(`/api/admin/requests/${encodeURIComponent(reqId)}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error);
+      App.toast(data.message, 'success');
+      this.loadRequests();
     } catch (err) {
       App.toast(err.message, 'error');
     }

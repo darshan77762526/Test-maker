@@ -18,8 +18,11 @@ const {
 const {
   uploadDir,
   parseTargetBatches,
+  parseTargetEmails,
   loadTestHtml,
-  loadTestGradingContext
+  loadTestGradingContext,
+  loadLocalRequestPdf,
+  deleteLocalRequestPdf
 } = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
 
@@ -108,6 +111,8 @@ async function publishParsedTest({
   allowRetake = '1',
   markingScheme = null,
   targetBatches = [],
+  targetEmails = [],
+  fulfilledRequestId = null,
   tabSwitchLimit = 0,
   windowStartRaw = null,
   windowEndRaw = null
@@ -133,6 +138,21 @@ async function publishParsedTest({
   const retakeFlag = parseBinaryFlag(allowRetake, 1);
   const resolvedScheme = resolveMarkingScheme(markingScheme);
   const cleanBatches = parseTargetBatches(targetBatches);
+  let cleanEmails = parseTargetEmails(targetEmails);
+
+  // If fulfilling a student PDF request, lock test strictly to requesting candidate's email if targetEmails wasn't overridden
+  let matchedReq = null;
+  if (fulfilledRequestId) {
+    matchedReq = await query.get(`SELECT * FROM custom_test_requests WHERE id = ?`, [fulfilledRequestId]).catch(() => null);
+    if (!matchedReq && firebaseStore.isAvailable()) {
+      const fbAllReqs = await firebaseStore.getTestRequests();
+      matchedReq = fbAllReqs.find(r => String(r.id) === String(fulfilledRequestId)) || null;
+    }
+    if (matchedReq && matchedReq.user_email && cleanEmails.length === 0) {
+      cleanEmails = parseTargetEmails([matchedReq.user_email]);
+    }
+  }
+
   const switchLimit = Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0));
   const windowStart = normalizeWindowDate(windowStartRaw);
   const windowEnd = normalizeWindowDate(windowEndRaw);
@@ -153,13 +173,13 @@ async function publishParsedTest({
 
   await query.run(
     `INSERT OR REPLACE INTO tests 
-     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, tab_switch_limit, window_start, window_end, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, target_emails, tab_switch_limit, window_start, window_end, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     [
       testId,
       testCode,
       title,
-      (descriptionOverride && descriptionOverride.trim()) || 'Uploaded CBT Paper',
+      (descriptionOverride && descriptionOverride.trim()) || (matchedReq ? 'Custom Requested CBT Paper' : 'Uploaded CBT Paper'),
       storedFileName,
       durationMinutes,
       parsed.totalQuestions,
@@ -169,6 +189,7 @@ async function publishParsedTest({
       JSON.stringify(resolvedScheme),
       '{}',
       JSON.stringify(cleanBatches),
+      JSON.stringify(cleanEmails),
       switchLimit,
       windowStart,
       windowEnd
@@ -180,7 +201,7 @@ async function publishParsedTest({
       id: testId,
       test_code: testCode,
       title,
-      description: (descriptionOverride && descriptionOverride.trim()) || 'Uploaded CBT Paper',
+      description: (descriptionOverride && descriptionOverride.trim()) || (matchedReq ? 'Custom Requested CBT Paper' : 'Uploaded CBT Paper'),
       file_name: storedFileName,
       duration_minutes: durationMinutes,
       total_questions: parsed.totalQuestions,
@@ -190,6 +211,7 @@ async function publishParsedTest({
       marking_scheme: resolvedScheme,
       key_overrides: {},
       target_batches: cleanBatches,
+      target_emails: cleanEmails,
       tab_switch_limit: switchLimit,
       window_start: windowStart,
       window_end: windowEnd,
@@ -198,6 +220,24 @@ async function publishParsedTest({
       html_content: fileContent,
       answer_key_map: answerKeyMap
     });
+  }
+
+  // Mark student custom PDF request as PUBLISHED & linked to this test
+  if (fulfilledRequestId) {
+    const reqPatch = {
+      status: 'PUBLISHED',
+      published_test_id: String(testId),
+      published_test_code: testCode,
+      published_test_title: title,
+      updated_at: new Date().toISOString()
+    };
+    await query.run(
+      `UPDATE custom_test_requests SET status = 'PUBLISHED', published_test_id = ?, published_test_code = ?, published_test_title = ?, updated_at = ? WHERE id = ?`,
+      [reqPatch.published_test_id, reqPatch.published_test_code, reqPatch.published_test_title, reqPatch.updated_at, String(fulfilledRequestId)]
+    ).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.updateTestRequest(String(fulfilledRequestId), reqPatch).catch(() => {});
+    }
   }
 
   return {
@@ -211,6 +251,7 @@ async function publishParsedTest({
     allowRetake: retakeFlag === 1,
     markingScheme: resolvedScheme,
     targetBatches: cleanBatches,
+    targetEmails: cleanEmails,
     tabSwitchLimit: switchLimit,
     windowStart,
     windowEnd
@@ -227,6 +268,7 @@ router.get('/stats', async (req, res) => {
     let totalTests = 0;
     let totalSubmissions = 0;
     let liveActiveSessions = 0;
+    let pendingRequestsCount = 0;
 
     // Check SQLite
     try {
@@ -238,11 +280,13 @@ router.get('/stats', async (req, res) => {
          WHERE is_active = 1 
            AND (strftime('%s', 'now') - strftime('%s', last_ping_at)) < 120`
       );
+      const pendCount = await query.get("SELECT COUNT(*) AS count FROM custom_test_requests WHERE status = 'PENDING'").catch(() => null);
 
       totalStudents = studentsCount?.count || 0;
       totalTests = testsCount?.count || 0;
       totalSubmissions = submissionsCount?.count || 0;
       liveActiveSessions = activeSessionsCount?.count || 0;
+      pendingRequestsCount = pendCount?.count || 0;
     } catch (e) {}
 
     // Fallback/enrich from Firebase RTDB if SQLite had cold start
@@ -259,6 +303,10 @@ router.get('/stats', async (req, res) => {
         if (totalStudents === 0) {
           const fbUsersCount = await firebaseStore.getUsersCount();
           if (fbUsersCount > 0) totalStudents = fbUsersCount;
+        }
+        const fbReqs = await firebaseStore.getTestRequests();
+        if (fbReqs) {
+          pendingRequestsCount = Math.max(pendingRequestsCount, fbReqs.filter(r => (r.status || 'PENDING') === 'PENDING').length);
         }
         const fbSessions = await firebaseStore.getSessions();
         if (fbSessions && fbSessions.length > 0) {
@@ -278,7 +326,8 @@ router.get('/stats', async (req, res) => {
       totalStudents,
       totalTests,
       totalSubmissions,
-      liveActiveSessions
+      liveActiveSessions,
+      pendingRequestsCount
     });
   } catch (error) {
     console.error('Admin stats error:', error);
@@ -430,6 +479,8 @@ router.post('/upload', singleUploadMiddleware, async (req, res) => {
       allowRetake: req.body.allowRetake,
       markingScheme: req.body.markingScheme,
       targetBatches: req.body.targetBatches,
+      targetEmails: req.body.targetEmails,
+      fulfilledRequestId: req.body.fulfilledRequestId,
       tabSwitchLimit: req.body.tabSwitchLimit,
       windowStartRaw: req.body.windowStart,
       windowEndRaw: req.body.windowEnd
@@ -490,6 +541,8 @@ router.post('/upload/finalize', async (req, res) => {
     allowRetake,
     markingScheme,
     targetBatches,
+    targetEmails,
+    fulfilledRequestId,
     tabSwitchLimit,
     windowStart,
     windowEnd
@@ -536,6 +589,8 @@ router.post('/upload/finalize', async (req, res) => {
       allowRetake,
       markingScheme,
       targetBatches,
+      targetEmails,
+      fulfilledRequestId,
       tabSwitchLimit,
       windowStartRaw: windowStart,
       windowEndRaw: windowEnd
@@ -597,8 +652,8 @@ router.get('/tests', async (req, res) => {
               const fName = fbt.file_name || `test_${fbt.id}.html`;
               await query.run(
                 `INSERT OR REPLACE INTO tests 
-                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, tab_switch_limit, window_start, window_end, is_active)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, target_emails, tab_switch_limit, window_start, window_end, is_active)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   fbt.id,
                   fbt.test_code,
@@ -613,6 +668,7 @@ router.get('/tests', async (req, res) => {
                   fbt.marking_scheme ? (typeof fbt.marking_scheme === 'string' ? fbt.marking_scheme : JSON.stringify(fbt.marking_scheme)) : null,
                   fbt.key_overrides ? (typeof fbt.key_overrides === 'string' ? fbt.key_overrides : JSON.stringify(fbt.key_overrides)) : '{}',
                   JSON.stringify(parseTargetBatches(fbt.target_batches)),
+                  JSON.stringify(parseTargetEmails(fbt.target_emails)),
                   Number(fbt.tab_switch_limit) || 0,
                   fbt.window_start || null,
                   fbt.window_end || null,
@@ -633,6 +689,7 @@ router.get('/tests', async (req, res) => {
                 marking_scheme: fbt.marking_scheme || null,
                 key_overrides: fbt.key_overrides || null,
                 target_batches: fbt.target_batches || [],
+                target_emails: fbt.target_emails || [],
                 tab_switch_limit: fbt.tab_switch_limit || 0,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
@@ -647,6 +704,7 @@ router.get('/tests', async (req, res) => {
               if (fbt.marking_scheme !== undefined) exists.marking_scheme = fbt.marking_scheme;
               if (fbt.key_overrides !== undefined) exists.key_overrides = fbt.key_overrides;
               if (fbt.target_batches !== undefined) exists.target_batches = fbt.target_batches;
+              if (fbt.target_emails !== undefined) exists.target_emails = fbt.target_emails;
               if (fbt.tab_switch_limit !== undefined) exists.tab_switch_limit = fbt.tab_switch_limit;
               if (fbt.duration_minutes) exists.duration_minutes = fbt.duration_minutes;
               if (fbt.title) exists.title = fbt.title;
@@ -690,6 +748,7 @@ router.get('/tests', async (req, res) => {
         markingScheme: resolveMarkingScheme(t.marking_scheme),
         keyOverrides: normalizeKeyOverrides(t.key_overrides),
         targetBatches: parseTargetBatches(t.target_batches),
+        targetEmails: parseTargetEmails(t.target_emails),
         tabSwitchLimit: Number(t.tab_switch_limit) || 0,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
@@ -922,6 +981,7 @@ router.patch('/tests/:id', async (req, res) => {
       markingScheme,
       keyOverrides,
       targetBatches,
+      targetEmails,
       tabSwitchLimit
     } = req.body;
 
@@ -970,6 +1030,10 @@ router.patch('/tests/:id', async (req, res) => {
       updates.push('target_batches = ?');
       params.push(JSON.stringify(parseTargetBatches(targetBatches)));
     }
+    if (targetEmails !== undefined) {
+      updates.push('target_emails = ?');
+      params.push(JSON.stringify(parseTargetEmails(targetEmails)));
+    }
     if (tabSwitchLimit !== undefined) {
       updates.push('tab_switch_limit = ?');
       params.push(Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0)));
@@ -997,6 +1061,7 @@ router.patch('/tests/:id', async (req, res) => {
           if (markingScheme !== undefined) fbUpdate['marking_scheme'] = resolveMarkingScheme(markingScheme);
           if (keyOverrides !== undefined) fbUpdate['key_overrides'] = normalizeKeyOverrides(keyOverrides);
           if (targetBatches !== undefined) fbUpdate['target_batches'] = parseTargetBatches(targetBatches);
+          if (targetEmails !== undefined) fbUpdate['target_emails'] = parseTargetEmails(targetEmails);
           if (tabSwitchLimit !== undefined) fbUpdate['tab_switch_limit'] = Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0));
           fbUpdate['updatedAt'] = new Date().toISOString();
           await rtdb.ref(`cbt/tests/${testId}`).update(fbUpdate);
@@ -1496,6 +1561,113 @@ router.delete('/students/:email', async (req, res) => {
     return res.json({ message: `Removed candidate ${cleanEmail}` });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to delete student account' });
+  }
+});
+
+/**
+ * Custom PDF Test Request Inbox Management APIs
+ */
+router.get('/requests', async (req, res) => {
+  try {
+    const map = new Map();
+    const localRows = await query.all(`SELECT * FROM custom_test_requests ORDER BY created_at DESC`).catch(() => []);
+    for (const r of localRows) map.set(String(r.id), r);
+
+    if (firebaseStore.isAvailable()) {
+      const fbRows = await firebaseStore.getTestRequests();
+      for (const r of fbRows) {
+        map.set(String(r.id), r);
+      }
+    }
+
+    const requests = Array.from(map.values()).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+    const pendingCount = requests.filter(r => (r.status || 'PENDING') === 'PENDING').length;
+    return res.json({ requests, pendingCount });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to retrieve student PDF requests' });
+  }
+});
+
+router.get('/requests/:id/pdf', async (req, res) => {
+  try {
+    const reqId = req.params.id;
+    let meta = await query.get(`SELECT file_name FROM custom_test_requests WHERE id = ?`, [reqId]).catch(() => null);
+    if (!meta && firebaseStore.isAvailable()) {
+      const all = await firebaseStore.getTestRequests();
+      meta = all.find(r => String(r.id) === String(reqId)) || null;
+    }
+
+    let pdfBuf = loadLocalRequestPdf(reqId);
+    if (!pdfBuf && firebaseStore.isAvailable()) {
+      const b64 = await firebaseStore.getRequestPdf(reqId);
+      if (b64) pdfBuf = Buffer.from(b64, 'base64');
+    }
+    if (!pdfBuf || pdfBuf.length === 0) {
+      return res.status(404).json({ error: 'PDF file not found or already purged' });
+    }
+
+    const filename = (meta && meta.file_name) || `${reqId}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/[^a-zA-Z0-9._-]/g, '_')}"`);
+    return res.send(pdfBuf);
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to download PDF' });
+  }
+});
+
+router.patch('/requests/:id', async (req, res) => {
+  try {
+    const reqId = req.params.id;
+    const { status, adminNote, purgePdf } = req.body || {};
+    const updates = [];
+    const params = [];
+    const patch = { updated_at: new Date().toISOString() };
+
+    if (status) {
+      const cleanStatus = String(status).trim().toUpperCase();
+      updates.push('status = ?');
+      params.push(cleanStatus);
+      patch.status = cleanStatus;
+    }
+    if (adminNote !== undefined) {
+      const cleanNote = String(adminNote || '').trim().slice(0, 600);
+      updates.push('admin_note = ?');
+      params.push(cleanNote);
+      patch.admin_note = cleanNote;
+    }
+
+    if (updates.length > 0) {
+      updates.push('updated_at = ?');
+      params.push(patch.updated_at);
+      params.push(reqId);
+      await query.run(`UPDATE custom_test_requests SET ${updates.join(', ')} WHERE id = ?`, params).catch(() => {});
+      if (firebaseStore.isAvailable()) {
+        await firebaseStore.updateTestRequest(reqId, patch).catch(() => {});
+      }
+    }
+
+    if (purgePdf) {
+      deleteLocalRequestPdf(reqId);
+      if (firebaseStore.isAvailable()) await firebaseStore.deleteRequestPdf(reqId);
+    }
+
+    return res.json({ message: 'Request updated successfully' });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to update request' });
+  }
+});
+
+router.delete('/requests/:id', async (req, res) => {
+  try {
+    const reqId = req.params.id;
+    deleteLocalRequestPdf(reqId);
+    await query.run(`DELETE FROM custom_test_requests WHERE id = ?`, [reqId]).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.deleteTestRequest(reqId);
+    }
+    return res.json({ message: 'Custom PDF request deleted cleanly' });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to delete PDF request' });
   }
 });
 

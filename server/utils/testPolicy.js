@@ -49,12 +49,54 @@ function parseTargetBatches(raw) {
   return clean;
 }
 
+function parseTargetEmails(raw) {
+  if (!raw) return [];
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try { list = JSON.parse(trimmed); } catch (e) { list = trimmed.split(/[,;\s]+/); }
+    } else {
+      list = trimmed.split(/[,;\s]+/);
+    }
+  }
+  const clean = [];
+  const seen = new Set();
+  for (const item of list) {
+    const val = String(item || '').trim().toLowerCase();
+    if (!val || !val.includes('@')) continue;
+    if (!seen.has(val)) {
+      seen.add(val);
+      clean.push(val);
+    }
+  }
+  return clean;
+}
+
 function isBatchAllowed(userBatch, targetBatchesRaw) {
   const allowed = parseTargetBatches(targetBatchesRaw);
   if (allowed.length === 0) return true;
   const u = String(userBatch || '').trim().toLowerCase();
   if (!u) return false;
   return allowed.some(b => b.toLowerCase() === u);
+}
+
+/**
+ * Unified candidate visibility check:
+ * - If test has specific target_emails, ONLY those emails can access (private/on-demand PDF tests).
+ * - Otherwise fallback to target_batches restriction.
+ */
+function isCandidateAllowedForTest(user, test) {
+  if (user && user.role === 'ADMIN') return true;
+  const allowedEmails = parseTargetEmails(test && test.target_emails);
+  if (allowedEmails.length > 0) {
+    const uEmail = String((user && user.email) || '').trim().toLowerCase();
+    return Boolean(uEmail && allowedEmails.includes(uEmail));
+  }
+  return isBatchAllowed(user && user.batch, test && test.target_batches);
 }
 
 /**
@@ -111,10 +153,46 @@ async function loadTestGradingContext(test, fallbackTestId = null) {
   };
 }
 
+function getIstDayKey(dateInput = Date.now()) {
+  const ts = typeof dateInput === 'number' ? dateInput : new Date(dateInput).getTime();
+  return new Date(ts + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+const pdfDir = path.join(uploadDir, 'request_pdfs');
+
+function saveLocalRequestPdf(requestId, base64Str) {
+  try {
+    if (!fs.existsSync(pdfDir)) fs.mkdirSync(pdfDir, { recursive: true });
+    const buf = Buffer.from(base64Str, 'base64');
+    fs.writeFileSync(path.join(pdfDir, `${String(requestId).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`), buf);
+  } catch (e) {}
+}
+
+function loadLocalRequestPdf(requestId) {
+  try {
+    const fp = path.join(pdfDir, `${String(requestId).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+    if (fs.existsSync(fp)) return fs.readFileSync(fp);
+  } catch (e) {}
+  return null;
+}
+
+function deleteLocalRequestPdf(requestId) {
+  try {
+    const fp = path.join(pdfDir, `${String(requestId).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
+    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+  } catch (e) {}
+}
+
 module.exports = {
   uploadDir,
   parseTargetBatches,
+  parseTargetEmails,
   isBatchAllowed,
+  isCandidateAllowedForTest,
   loadTestHtml,
-  loadTestGradingContext
+  loadTestGradingContext,
+  getIstDayKey,
+  saveLocalRequestPdf,
+  loadLocalRequestPdf,
+  deleteLocalRequestPdf
 };
