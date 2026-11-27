@@ -23,7 +23,6 @@ const {
 } = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
 
-const localRequestChunkStore = new Map();
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 const DAILY_PDF_LIMIT = 3;
 
@@ -676,12 +675,7 @@ router.post('/requests/chunk', authenticate, async (req, res) => {
     if (Number(totalChunks) > 25) {
       return res.status(413).json({ error: 'PDF exceeds maximum 20 MB allowed size' });
     }
-    if (firebaseStore.isAvailable()) {
-      await firebaseStore.saveUploadChunk(uploadId, Number(chunkIndex), data);
-    } else {
-      if (!localRequestChunkStore.has(uploadId)) localRequestChunkStore.set(uploadId, {});
-      localRequestChunkStore.get(uploadId)[Number(chunkIndex)] = data;
-    }
+    await firebaseStore.saveUploadChunk(uploadId, Number(chunkIndex), data);
     return res.json({ ok: true, chunkIndex: Number(chunkIndex), totalChunks: Number(totalChunks) });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to upload PDF chunk' });
@@ -698,12 +692,7 @@ router.post('/requests/finalize', authenticate, async (req, res) => {
     if (!uploadId || !totalChunks) {
       return res.status(400).json({ error: 'Missing PDF chunk upload parameters' });
     }
-    let chunkMap = null;
-    if (firebaseStore.isAvailable()) {
-      chunkMap = await firebaseStore.getUploadChunks(uploadId);
-    } else {
-      chunkMap = localRequestChunkStore.get(uploadId);
-    }
+    const chunkMap = await firebaseStore.getUploadChunks(uploadId);
     if (!chunkMap) {
       return res.status(400).json({ error: 'PDF upload chunks expired. Please retry.' });
     }
@@ -723,16 +712,14 @@ router.post('/requests/finalize', authenticate, async (req, res) => {
       preferredTitle,
       preferredDuration
     });
-    if (firebaseStore.isAvailable()) firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
-    else localRequestChunkStore.delete(uploadId);
+    await firebaseStore.deleteUploadChunks(uploadId);
     return res.status(201).json({
       message: 'PDF and instructions sent to Administrator!',
       ...result
     });
   } catch (error) {
     if (uploadId) {
-      if (firebaseStore.isAvailable()) firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
-      else localRequestChunkStore.delete(uploadId);
+      await firebaseStore.deleteUploadChunks(uploadId);
     }
     return res.status(error.statusCode || 500).json({ error: error.message || 'Failed to finalize PDF request' });
   }

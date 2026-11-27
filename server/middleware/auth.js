@@ -3,8 +3,21 @@ const jwt = require('jsonwebtoken');
 const { query } = require('../db');
 const firebaseStore = require('../firebase');
 
-// Secure secret from environment, or generate dynamic secret per server process
-const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
+function resolveJwtSecret() {
+  if (process.env.JWT_SECRET && String(process.env.JWT_SECRET).trim()) {
+    return String(process.env.JWT_SECRET).trim();
+  }
+  const deterministicSource = process.env.FIREBASE_PRIVATE_KEY || process.env.ADMIN_PASSWORD;
+  if (process.env.VERCEL) {
+    console.error('[CRITICAL] JWT_SECRET is not set on Vercel! Using deterministic SHA-256 fallback derived from configured credentials to prevent serverless cold-start session logouts.');
+  }
+  if (deterministicSource) {
+    return crypto.createHash('sha256').update(String(deterministicSource)).digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 function renderTerminationPage(reason = 'terminated_by_admin') {
   const isMultiple = reason === 'new_login_on_different_device';

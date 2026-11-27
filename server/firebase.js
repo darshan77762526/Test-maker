@@ -1,6 +1,12 @@
 const admin = require('firebase-admin');
 const { getDatabase } = require('firebase-admin/database');
 const zlib = require('zlib');
+const fs = require('fs');
+const path = require('path');
+
+const TMP_CHUNKS_ROOT = '/tmp/upload_chunks';
+const CHUNK_TTL_MS = 30 * 60 * 1000;
+let lastChunkPurgeMs = 0;
 
 const defaultServiceAccount = {
   "type": "service_account",
@@ -55,13 +61,24 @@ function safeKey(str) {
   return String(str || '').toLowerCase().replace(/[\.#\$\[\]\/]/g, '_');
 }
 
-// Helper to split large strings into Firebase RTDB-safe chunks (< 1.5MB each)
 function splitChunks(str, size = 1500000) {
   const chunks = [];
   for (let i = 0; i < str.length; i += size) {
     chunks.push(str.slice(i, i + size));
   }
   return chunks;
+}
+
+function decodeStoredHtmlValue(rawVal) {
+  if (typeof rawVal !== 'string') return null;
+  if (rawVal.startsWith('gz:')) {
+    return zlib.gunzipSync(Buffer.from(rawVal.slice(3), 'base64')).toString('utf8');
+  }
+  return rawVal;
+}
+
+function safeDirKey(str) {
+  return String(str || '').replace(/[^a-zA-Z0-9_-]/g, '_');
 }
 
 const firebaseStore = {
@@ -285,13 +302,23 @@ const firebaseStore = {
   async saveTestHtml(testKey, htmlContent) {
     const rtdb = initFirebase();
     if (!rtdb || !testKey || !htmlContent) return;
-    const gzB64 = zlib.gzipSync(Buffer.from(htmlContent, 'utf8')).toString('base64');
-    const chunks = splitChunks(gzB64, 1500000);
-    await rtdb.ref(`cbt/test_html/${testKey}`).set({
-      format: 'gz_chunks_v1',
-      chunks,
-      updatedAt: new Date().toISOString()
-    });
+    const compressedBuffer = zlib.gzipSync(Buffer.from(htmlContent, 'utf8'));
+    const compressedPayload = 'gz:' + compressedBuffer.toString('base64');
+
+    // Store single 'gz:' string inside test_html node (fallback to gz_chunks_v1 only if compressed leaf exceeds 8.5MB RTDB limit)
+    if (compressedPayload.length <= 8500000) {
+      await rtdb.ref(`cbt/test_html/${testKey}`).set({
+        html_content: compressedPayload,
+        updatedAt: new Date().toISOString()
+      });
+    } else {
+      const b64 = compressedBuffer.toString('base64');
+      await rtdb.ref(`cbt/test_html/${testKey}`).set({
+        format: 'gz_chunks_v1',
+        chunks: splitChunks(b64, 1500000),
+        updatedAt: new Date().toISOString()
+      });
+    }
   },
 
   async getTestHtml(idOrCode) {
@@ -308,18 +335,24 @@ const firebaseStore = {
         const snap = await rtdb.ref(`cbt/test_html/${k}`).once('value');
         if (snap.exists()) {
           const val = snap.val();
+          if (typeof val === 'string') {
+            return decodeStoredHtmlValue(val);
+          }
           if (val && val.format === 'gz_chunks_v1' && Array.isArray(val.chunks)) {
-            const b64 = val.chunks.join('');
+            const joined = val.chunks.join('');
+            const b64 = joined.startsWith('gz:') ? joined.slice(3) : joined;
             return zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
           }
-          if (val && val.html_content) return val.html_content;
+          if (val && typeof val.html_content === 'string') {
+            return decodeStoredHtmlValue(val.html_content);
+          }
         }
       }
 
       // Legacy fallback: check inline html_content on cbt/tests node
       if (testMeta && testMeta.id) {
         const legacySnap = await rtdb.ref(`cbt/tests/${testMeta.id}/html_content`).once('value');
-        if (legacySnap.exists()) return legacySnap.val();
+        if (legacySnap.exists()) return decodeStoredHtmlValue(legacySnap.val());
       }
       return null;
     } catch (e) {
@@ -328,21 +361,115 @@ const firebaseStore = {
     }
   },
 
-  async saveUploadChunk(uploadId, index, data) {
+  async purgeExpiredUploadChunks(maxAgeMs = CHUNK_TTL_MS) {
+    const cutoff = Date.now() - maxAgeMs;
+    try {
+      if (fs.existsSync(TMP_CHUNKS_ROOT)) {
+        for (const entry of fs.readdirSync(TMP_CHUNKS_ROOT)) {
+          const dir = path.join(TMP_CHUNKS_ROOT, entry);
+          let mtimeMs = 0;
+          try {
+            const metaPath = path.join(dir, '_meta.json');
+            if (fs.existsSync(metaPath)) {
+              const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+              mtimeMs = Number(meta.updatedAt) || 0;
+            }
+            if (!mtimeMs) mtimeMs = fs.statSync(dir).mtimeMs;
+          } catch (e) {}
+          if (mtimeMs && mtimeMs < cutoff) {
+            fs.rmSync(dir, { recursive: true, force: true });
+          }
+        }
+      }
+    } catch (e) {}
+
     const rtdb = initFirebase();
-    if (!rtdb) return false;
-    await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}/${index}`).set(data);
+    if (!rtdb) return;
+    try {
+      const snap = await rtdb.ref('cbt/upload_chunks').once('value');
+      if (!snap.exists()) return;
+      const updates = {};
+      snap.forEach(child => {
+        const v = child.val();
+        if (v && typeof v === 'object' && v._updatedAt && Number(v._updatedAt) < cutoff) {
+          updates[`cbt/upload_chunks/${child.key}`] = null;
+        }
+      });
+      if (Object.keys(updates).length > 0) {
+        await rtdb.ref().update(updates);
+      }
+    } catch (e) {}
+  },
+
+  async saveUploadChunk(uploadId, index, data) {
+    if (Date.now() - lastChunkPurgeMs > 5 * 60 * 1000) {
+      lastChunkPurgeMs = Date.now();
+      this.purgeExpiredUploadChunks().catch(() => {});
+    }
+
+    const rtdb = initFirebase();
+    if (rtdb) {
+      const key = safeKey(uploadId);
+      await rtdb.ref(`cbt/upload_chunks/${key}`).update({
+        [String(Number(index))]: data,
+        _updatedAt: Date.now()
+      });
+      return true;
+    }
+
+    // Filesystem fallback when Firebase RTDB is unavailable
+    const dir = path.join(TMP_CHUNKS_ROOT, safeDirKey(uploadId));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, String(Number(index))), String(data), 'utf8');
+    fs.writeFileSync(path.join(dir, '_meta.json'), JSON.stringify({ updatedAt: Date.now() }), 'utf8');
     return true;
   },
 
   async getUploadChunks(uploadId) {
     const rtdb = initFirebase();
-    if (!rtdb) return null;
-    const snap = await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}`).once('value');
-    return snap.val();
+    if (rtdb) {
+      const key = safeKey(uploadId);
+      const snap = await rtdb.ref(`cbt/upload_chunks/${key}`).once('value');
+      if (!snap.exists()) return null;
+      const val = snap.val();
+      if (val && typeof val === 'object' && val._updatedAt && (Date.now() - Number(val._updatedAt) > CHUNK_TTL_MS)) {
+        await this.deleteUploadChunks(uploadId);
+        return null;
+      }
+      return val;
+    }
+
+    // Filesystem fallback read
+    const dir = path.join(TMP_CHUNKS_ROOT, safeDirKey(uploadId));
+    if (!fs.existsSync(dir)) return null;
+    try {
+      const metaPath = path.join(dir, '_meta.json');
+      let updatedAt = fs.statSync(dir).mtimeMs;
+      if (fs.existsSync(metaPath)) {
+        try { updatedAt = Number(JSON.parse(fs.readFileSync(metaPath, 'utf8')).updatedAt) || updatedAt; } catch (e) {}
+      }
+      if (Date.now() - updatedAt > CHUNK_TTL_MS) {
+        await this.deleteUploadChunks(uploadId);
+        return null;
+      }
+      const result = {};
+      for (const fname of fs.readdirSync(dir)) {
+        if (/^\d+$/.test(fname)) {
+          result[fname] = fs.readFileSync(path.join(dir, fname), 'utf8');
+        }
+      }
+      return Object.keys(result).length > 0 ? result : null;
+    } catch (e) {
+      return null;
+    }
   },
 
   async deleteUploadChunks(uploadId) {
+    try {
+      const dir = path.join(TMP_CHUNKS_ROOT, safeDirKey(uploadId));
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) {}
+
     const rtdb = initFirebase();
     if (!rtdb) return;
     await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}`).remove().catch(() => {});

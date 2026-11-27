@@ -47,9 +47,6 @@ const upload = multer({
   }
 });
 
-// Local fallback store for chunked uploads if Firebase is unavailable
-const localChunkStore = new Map();
-
 function singleUploadMiddleware(req, res, next) {
   // Allow application/json uploads cleanly without invoking multer
   if (req.is('application/json')) {
@@ -509,13 +506,7 @@ router.post('/upload/chunk', async (req, res) => {
       return res.status(400).json({ error: 'Invalid upload chunk payload' });
     }
 
-    if (firebaseStore.isAvailable()) {
-      await firebaseStore.saveUploadChunk(uploadId, chunkIndex, data);
-    } else {
-      if (!localChunkStore.has(uploadId)) localChunkStore.set(uploadId, {});
-      localChunkStore.get(uploadId)[chunkIndex] = data;
-    }
-
+    await firebaseStore.saveUploadChunk(uploadId, chunkIndex, data);
     return res.json({ ok: true, chunkIndex, totalChunks });
   } catch (error) {
     console.error('Upload chunk error:', error);
@@ -553,12 +544,7 @@ router.post('/upload/finalize', async (req, res) => {
       return res.status(400).json({ error: 'Missing upload session parameters' });
     }
 
-    let chunkMap = null;
-    if (firebaseStore.isAvailable()) {
-      chunkMap = await firebaseStore.getUploadChunks(uploadId);
-    } else {
-      chunkMap = localChunkStore.get(uploadId);
-    }
+    const chunkMap = await firebaseStore.getUploadChunks(uploadId);
 
     if (!chunkMap) {
       return res.status(400).json({ error: 'Uploaded file chunks expired or missing. Please try again.' });
@@ -596,11 +582,7 @@ router.post('/upload/finalize', async (req, res) => {
       windowEndRaw: windowEnd
     });
 
-    if (firebaseStore.isAvailable()) {
-      firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
-    } else {
-      localChunkStore.delete(uploadId);
-    }
+    await firebaseStore.deleteUploadChunks(uploadId);
 
     return res.status(201).json({
       message: 'Test uploaded and published successfully!',
@@ -609,8 +591,7 @@ router.post('/upload/finalize', async (req, res) => {
   } catch (error) {
     console.error('Finalize chunked upload error:', error);
     if (uploadId) {
-      if (firebaseStore.isAvailable()) firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
-      else localChunkStore.delete(uploadId);
+      await firebaseStore.deleteUploadChunks(uploadId);
     }
     return res.status(error.statusCode || 500).json({
       error: error.message || 'Failed to finalize uploaded test file'
