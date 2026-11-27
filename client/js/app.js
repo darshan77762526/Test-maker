@@ -65,6 +65,7 @@ window.App = {
     }
     headers['x-timezone-offset'] = new Date().getTimezoneOffset().toString();
     options.headers = headers;
+    if (!options.cache) options.cache = 'no-store';
 
     const res = await fetch(url, options);
     if (res.status === 401) {
@@ -73,6 +74,13 @@ window.App = {
         const data = await this.safeJson(cloned);
         if (data.error === 'SESSION_TERMINATED') {
           this.showSessionTerminated(data.message, data.reason);
+        } else if (data.error === 'INVALID_TOKEN' || data.error === 'UNAUTHORIZED' || data.error === 'SESSION_NOT_FOUND') {
+          localStorage.removeItem('cbt_token');
+          localStorage.removeItem('cbt_user');
+          this.token = null;
+          this.user = null;
+          this.updateNav();
+          window.location.hash = '#/login';
         }
       } catch (e) {}
     }

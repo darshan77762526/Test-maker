@@ -452,10 +452,13 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
     try {
       const runtimeState = typeof state !== 'undefined' ? state : window.state;
       const runtimeQuestions = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
-      const runtimeDurSec = typeof TOTAL_DURATION_SEC !== 'undefined' ? TOTAL_DURATION_SEC : (window.TOTAL_DURATION_SEC || 10800);
+      const runtimeDurSec = (typeof TOTAL_DURATION_SEC !== 'undefined' ? TOTAL_DURATION_SEC : null) ||
+        (runtimeState && runtimeState.totalDurationSec) ||
+        window.TOTAL_DURATION_SEC ||
+        10800;
       if (runtimeState && runtimeState.answers) {
         answersData = runtimeState.answers;
-        timeTakenSec = runtimeDurSec - (runtimeState.remainingSec || 0);
+        timeTakenSec = Math.max(0, runtimeDurSec - (runtimeState.remainingSec || 0));
 
         if (!scoreEl && Array.isArray(runtimeQuestions)) {
           totalScore = 0;
@@ -478,6 +481,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
               unattemptedCount++;
             }
           });
+        } else if (!unattemptedEl && Array.isArray(runtimeQuestions)) {
+          unattemptedCount = Math.max(0, runtimeQuestions.length - correctCount - incorrectCount);
         }
       }
     } catch (err) {

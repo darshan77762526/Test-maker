@@ -29,8 +29,8 @@ function parseCbtHtml(htmlContent, originalFilename = '') {
       .trim();
   }
 
-  // 2. Extract Duration (supports both integer seconds e.g. 10800 and expressions like 180 * 60)
-  const durationExprMatch = htmlContent.match(/(?:TOTAL_DURATION_SEC|durationSec|totalSec)\s*=\s*(\d+)\s*(?:\*\s*(\d+))?/i);
+  // 2. Extract Duration (supports '=' or ':' and integer or '90 * 60' expressions; ignores CSS 'min-width' fallback)
+  const durationExprMatch = htmlContent.match(/(?:TOTAL_DURATION_SEC|totalDurationSec|durationSec|totalSec)\s*[:=]\s*(\d+)\s*(?:\*\s*(\d+))?/i);
   if (durationExprMatch && durationExprMatch[1]) {
     const base = parseInt(durationExprMatch[1], 10);
     const mult = durationExprMatch[2] ? parseInt(durationExprMatch[2], 10) : 1;
@@ -39,9 +39,15 @@ function parseCbtHtml(htmlContent, originalFilename = '') {
       durationMinutes = Math.max(1, Math.round(totalSec / 60));
     }
   } else {
-    const durationMinMatch = htmlContent.match(/(\d+)\s*(?:Minutes|mins|min)\b/i);
-    if (durationMinMatch && durationMinMatch[1]) {
-      durationMinutes = parseInt(durationMinMatch[1], 10);
+    const visibleText = htmlContent
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ');
+    const fullWordMatch = visibleText.match(/\b(\d{1,3})\s*(?:Minutes|minutes)\b/);
+    const shortMatch = visibleText.match(/\b(\d{1,3})\s*(?:mins|min)\b/i);
+    const picked = fullWordMatch || shortMatch;
+    if (picked && picked[1]) {
+      durationMinutes = parseInt(picked[1], 10);
     }
   }
 

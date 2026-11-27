@@ -49,12 +49,19 @@ router.post('/register', async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(cleanPassword, 10);
-    const result = await query.run(
-      'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
-      [cleanName, cleanEmail, passwordHash, 'STUDENT']
-    );
+    const uniqueUserId = Date.now();
+    await query.run(
+      'INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
+      [uniqueUserId, cleanName, cleanEmail, passwordHash, 'STUDENT']
+    ).catch(async () => {
+      await query.run(
+        'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
+        [cleanName, cleanEmail, passwordHash, 'STUDENT']
+      );
+    });
 
-    const userId = result.lastID || Math.floor(Date.now() / 1000);
+    const savedRow = await query.get('SELECT id FROM users WHERE email = ?', [cleanEmail]).catch(() => null);
+    const userId = (savedRow && savedRow.id) || uniqueUserId;
 
     // Sync to Firebase Cloud with password hash for serverless persistence
     if (firebaseStore.isAvailable()) {
@@ -106,7 +113,7 @@ router.post('/login', parseDevice, async (req, res) => {
     // Auto-heal / restore user from Firebase if not in local SQLite container
     if (!user && fbUser) {
       user = {
-        id: fbUser.id || Math.floor(Date.now() / 1000),
+        id: fbUser.id || Date.now(),
         name: fbUser.name,
         email: fbUser.email,
         password_hash: fbUser.password_hash || '',
@@ -116,6 +123,14 @@ router.post('/login', parseDevice, async (req, res) => {
         'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
         [user.name, user.email, user.password_hash, user.role]
       ).catch(() => {});
+      const localRow = await query.get('SELECT id FROM users WHERE email = ?', [cleanEmail]).catch(() => null);
+      if (localRow) user.sqliteId = localRow.id;
+    }
+
+    // Keep canonical Firebase ID across cold SQLite restarts while tracking local SQLite row ID
+    if (user && fbUser && fbUser.id && user.id !== fbUser.id) {
+      user.sqliteId = user.sqliteId || user.id;
+      user.id = fbUser.id;
     }
 
     // If SQLite user exists but Firebase has updated hash, synchronize
@@ -169,11 +184,15 @@ router.post('/login', parseDevice, async (req, res) => {
         'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, role = excluded.role',
         [user.name, user.email, adminHash, 'ADMIN']
       ).catch(() => {});
+      const adminRow = await query.get('SELECT id FROM users WHERE email = ?', [adminEmail]).catch(() => null);
+      if (adminRow) user.sqliteId = adminRow.id;
     }
 
     if (!user || !passwordMatch) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
+
+    const sqliteUserId = user.sqliteId || user.id;
 
     // SINGLE ACTIVE SESSION ENFORCEMENT:
     // Invalidate all prior active sessions for this user
@@ -181,12 +200,13 @@ router.post('/login', parseDevice, async (req, res) => {
       `UPDATE sessions 
        SET is_active = 0, terminated_reason = 'new_login_on_different_device' 
        WHERE user_id = ? AND is_active = 1`,
-      [user.id]
-    );
+      [sqliteUserId]
+    ).catch(() => {});
 
     // Device telemetry
     const device = req.clientDevice;
     const finalScreenSize = screenSize || device.screenSize || 'Unknown';
+    const uniqueSessionId = Date.now();
 
     // Generate token with unique nonce and complete identity payload
     const token = jwt.sign(
@@ -197,6 +217,7 @@ router.post('/login', parseDevice, async (req, res) => {
         role: user.role,
         deviceOs: device.os,
         deviceBrowser: device.browser,
+        sessionId: uniqueSessionId,
         nonce: crypto.randomBytes(16).toString('hex'),
         loginAt: Date.now()
       },
@@ -204,13 +225,14 @@ router.post('/login', parseDevice, async (req, res) => {
       { expiresIn: '7d' }
     );
 
-    // Save active session
-    const sessionResult = await query.run(
+    // Save active session with globally unique ID so cold starts never overwrite cbt/sessions/1
+    await query.run(
       `INSERT OR REPLACE INTO sessions 
-       (user_id, token, device_os, device_browser, device_type, screen_size, ip_address, user_agent, is_active)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+       (id, user_id, token, device_os, device_browser, device_type, screen_size, ip_address, user_agent, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       [
-        user.id,
+        uniqueSessionId,
+        sqliteUserId,
         token,
         device.os,
         device.browser,
@@ -219,12 +241,12 @@ router.post('/login', parseDevice, async (req, res) => {
         device.ip,
         device.userAgent
       ]
-    );
+    ).catch(() => {});
 
     // Sync session to Firebase if configured
     firebaseStore.terminateOldSessions(user.id, token).catch(() => {});
     firebaseStore.saveSession({
-      id: sessionResult.lastID,
+      id: uniqueSessionId,
       user_id: user.id,
       user_email: user.email,
       user_name: user.name,
@@ -249,7 +271,7 @@ router.post('/login', parseDevice, async (req, res) => {
         role: user.role
       },
       session: {
-        id: sessionResult.lastID,
+        id: uniqueSessionId,
         os: device.os,
         browser: device.browser,
         ip: device.ip,

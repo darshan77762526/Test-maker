@@ -166,25 +166,31 @@ async function authenticate(req, res, next) {
     }
 
     // 3. Serverless Cold-Start Session Recovery (ONLY IF NOT TERMINATED)
-    if (!session && decoded && decoded.userId) {
+    // Always bind local SQLite users row by canonical email to prevent legacy user.id collisions across accounts
+    if (!session && decoded && decoded.email) {
       await query.run(
-        `INSERT OR IGNORE INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?)`,
-        [decoded.userId, decoded.name || 'Candidate', decoded.email, 'SECURE_HASH', decoded.role || 'STUDENT']
+        `INSERT OR IGNORE INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)`,
+        [decoded.name || 'Candidate', decoded.email.toLowerCase(), 'SECURE_HASH', decoded.role || 'STUDENT']
       ).catch(() => {});
 
-      const recResult = await query.run(
+      const localUser = await query.get('SELECT id, name, email, role FROM users WHERE email = ?', [decoded.email.toLowerCase()]).catch(() => null);
+      const sqliteUserId = (localUser && localUser.id) || decoded.userId || 1;
+      const recoveredSessionId = (fbSession && fbSession.id) || decoded.sessionId || Date.now();
+
+      await query.run(
         `INSERT OR REPLACE INTO sessions 
-         (user_id, token, device_os, device_browser, device_type, screen_size, ip_address, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-        [decoded.userId, token, decoded.deviceOs || 'Client Device', decoded.deviceBrowser || 'Browser', 'desktop', '1920x1080', req.ip || '127.0.0.1']
+         (id, user_id, token, device_os, device_browser, device_type, screen_size, ip_address, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [recoveredSessionId, sqliteUserId, token, decoded.deviceOs || 'Client Device', decoded.deviceBrowser || 'Browser', 'desktop', '1920x1080', req.ip || '127.0.0.1']
       ).catch(() => {});
 
       session = {
-        id: (recResult && recResult.lastID) || decoded.sessionId || 1,
-        user_id: decoded.userId,
-        name: decoded.name || 'Candidate',
-        email: decoded.email,
-        role: decoded.role || 'STUDENT',
+        id: recoveredSessionId,
+        user_id: decoded.userId || sqliteUserId,
+        sqlite_user_id: sqliteUserId,
+        name: decoded.name || (localUser && localUser.name) || 'Candidate',
+        email: decoded.email.toLowerCase(),
+        role: decoded.role || (localUser && localUser.role) || 'STUDENT',
         token,
         is_active: 1,
         device_os: decoded.deviceOs || 'Client Device',
@@ -193,7 +199,7 @@ async function authenticate(req, res, next) {
         login_at: new Date().toISOString()
       };
 
-      // Also ensure Firebase has active session record
+      // Also ensure Firebase has active session record without colliding on ID 1
       if (firebaseStore.isAvailable() && !fbSession) {
         firebaseStore.saveSession({
           id: session.id,
@@ -221,10 +227,11 @@ async function authenticate(req, res, next) {
     query.run('UPDATE sessions SET last_ping_at = CURRENT_TIMESTAMP WHERE id = ?', [session.id]).catch(() => {});
 
     req.user = {
-      id: session.user_id,
-      name: session.name,
-      email: session.email,
-      role: session.role
+      id: (decoded && decoded.userId) || session.user_id,
+      sqliteId: session.sqlite_user_id || session.user_id,
+      name: (decoded && decoded.name) || session.name,
+      email: ((decoded && decoded.email) || session.email || '').toLowerCase(),
+      role: (decoded && decoded.role) || session.role
     };
 
     req.session = {

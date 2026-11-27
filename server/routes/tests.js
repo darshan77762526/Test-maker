@@ -143,34 +143,43 @@ router.get('/broadcast', async (req, res) => {
  */
 router.get('/', authenticate, async (req, res) => {
   try {
+    const sqliteUserId = req.user.sqliteId || req.user.id;
     let tests = [];
     try {
-      tests = await query.all(
+      const localRows = await query.all(
         `SELECT t.id, t.test_code, t.title, t.description, t.duration_minutes, 
                 t.total_questions, t.subjects, t.hide_results_student, t.window_start, t.window_end, t.created_at,
                 s.id AS submission_id, s.total_score, s.submitted_at
          FROM tests t
-         LEFT JOIN submissions s ON s.test_id = t.id AND s.user_id = ?
+         LEFT JOIN submissions s ON s.id = (
+           SELECT s2.id FROM submissions s2
+           WHERE s2.test_id = t.id AND s2.user_id = ?
+           ORDER BY s2.submitted_at DESC, s2.id DESC LIMIT 1
+         )
          WHERE t.is_active = 1
          ORDER BY t.id DESC`,
-        [req.user.id]
+        [sqliteUserId]
       );
+      tests = localRows || [];
     } catch (e) {}
 
-    // Cloud recovery from Firebase
+    // Cloud recovery from Firebase (canonical email + test_id/test_code matching)
     if (firebaseStore.isAvailable()) {
       try {
         const fbTests = await firebaseStore.getTests();
-        const fbUserSubs = await firebaseStore.getStudentSubmissions(req.user.id);
+        const fbUserSubs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
 
         if (fbTests && fbTests.length > 0) {
           for (const fbt of fbTests) {
             if (fbt.is_active === 0) continue;
             let existing = tests.find(t => String(t.id) === String(fbt.id) || t.test_code === fbt.test_code);
-            const userSub = fbUserSubs.find(s => String(s.test_id) === String(fbt.id));
+            const userSub = fbUserSubs.find(s =>
+              String(s.test_id) === String(fbt.id) ||
+              (s.test_code && fbt.test_code && String(s.test_code) === String(fbt.test_code))
+            );
 
             if (!existing) {
-              const newTestObj = {
+              tests.push({
                 id: fbt.id,
                 test_code: fbt.test_code,
                 title: fbt.title,
@@ -185,12 +194,11 @@ router.get('/', authenticate, async (req, res) => {
                 submission_id: userSub ? userSub.id : null,
                 total_score: userSub ? userSub.total_score : null,
                 submitted_at: userSub ? userSub.submitted_at : null
-              };
-              tests.push(newTestObj);
+              });
             } else {
               if (fbt.window_start) existing.window_start = fbt.window_start;
               if (fbt.window_end) existing.window_end = fbt.window_end;
-              if (!existing.submission_id && userSub) {
+              if (userSub && (!existing.submission_id || new Date(userSub.submitted_at || 0) >= new Date(existing.submitted_at || 0))) {
                 existing.submission_id = userSub.id;
                 existing.total_score = userSub.total_score;
                 existing.submitted_at = userSub.submitted_at;
@@ -314,16 +322,24 @@ router.get('/:id/run', authenticate, async (req, res) => {
 
     // Retrieve past submission for candidate (Rewatch Mode) unless retake requested
     let pastSubmission = null;
+    const sqliteUserId = req.user.sqliteId || req.user.id;
 
     if (!isRetake) {
       pastSubmission = await query.get(
-        'SELECT answers_json, total_score, submitted_at FROM submissions WHERE test_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1',
-        [test.id, req.user.id]
+        `SELECT s.answers_json, s.total_score, s.submitted_at
+         FROM submissions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.test_id = ? AND (LOWER(u.email) = ? OR s.user_id = ?)
+         ORDER BY s.submitted_at DESC, s.id DESC LIMIT 1`,
+        [test.id, (req.user.email || '').toLowerCase(), sqliteUserId]
       ).catch(() => null);
 
       if (!pastSubmission && firebaseStore.isAvailable()) {
-        const subs = await firebaseStore.getStudentSubmissions(req.user.id);
-        const match = subs.find(s => String(s.test_id) === String(test.id));
+        const subs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
+        const match = subs.find(s =>
+          String(s.test_id) === String(test.id) ||
+          (test.test_code && s.test_code && String(s.test_code) === String(test.test_code))
+        );
         if (match) {
           pastSubmission = {
             answers_json: typeof match.answers_json === 'string' ? match.answers_json : JSON.stringify(match.answers_json || {}),
@@ -390,16 +406,23 @@ router.post('/:id/submit', authenticate, async (req, res) => {
     });
 
     const proctoringJson = typeof proctoringPhotos === 'string' ? proctoringPhotos : JSON.stringify(proctoringPhotos || []);
-    let submissionId = Date.now();
+    const sqliteUserId = req.user.sqliteId || req.user.id;
+    let maxLocalSubId = 0;
+    try {
+      const maxRow = await query.get('SELECT MAX(id) AS maxId FROM submissions');
+      if (maxRow && maxRow.maxId) maxLocalSubId = Number(maxRow.maxId) || 0;
+    } catch (e) {}
+    const submissionId = Math.max(maxLocalSubId + 1, Date.now());
 
     try {
-      const result = await query.run(
-        `INSERT INTO submissions 
-         (user_id, test_id, session_id, total_score, max_marks, correct_count, incorrect_count, 
+      await query.run(
+        `INSERT OR REPLACE INTO submissions 
+         (id, user_id, test_id, session_id, total_score, max_marks, correct_count, incorrect_count, 
           unattempted_count, accuracy_percent, time_taken_sec, answers_json, proctoring_photos, device_info)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
-          req.user.id,
+          submissionId,
+          sqliteUserId,
           test?.id || testId,
           req.session.id,
           totalScore,
@@ -414,12 +437,11 @@ router.post('/:id/submit', authenticate, async (req, res) => {
           deviceInfo
         ]
       );
-      if (result && result.lastID) submissionId = result.lastID;
     } catch (e) {
       console.error('SQLite submission insert error (falling back to Firebase):', e.message);
     }
 
-    // Sync submission to Firebase Realtime Database
+    // Sync submission to Firebase Realtime Database with globally unique submissionId
     if (firebaseStore.isAvailable()) {
       await firebaseStore.saveSubmission({
         id: submissionId,
@@ -461,21 +483,22 @@ router.post('/:id/submit', authenticate, async (req, res) => {
  */
 router.get('/my-attempts', authenticate, async (req, res) => {
   try {
+    const sqliteUserId = req.user.sqliteId || req.user.id;
     let attempts = [];
     try {
       attempts = await query.all(
-        `SELECT s.*, t.title AS test_title, t.test_code
+        `SELECT s.*, COALESCE(t.title, 'CBT Paper') AS test_title, COALESCE(t.test_code, 'CBT') AS test_code
          FROM submissions s
-         JOIN tests t ON t.id = s.test_id
+         LEFT JOIN tests t ON t.id = s.test_id
          WHERE s.user_id = ?
          ORDER BY s.submitted_at DESC`,
-        [req.user.id]
+        [sqliteUserId]
       );
     } catch (e) {}
 
     if (firebaseStore.isAvailable()) {
       try {
-        const fbSubs = await firebaseStore.getStudentSubmissions(req.user.id);
+        const fbSubs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
         if (fbSubs && fbSubs.length > 0) {
           fbSubs.forEach(fs => {
             const exists = attempts.find(a => String(a.id) === String(fs.id));
@@ -531,13 +554,14 @@ router.get('/my-attempts', authenticate, async (req, res) => {
 router.get('/:id/my-result', authenticate, async (req, res) => {
   try {
     const testId = req.params.id;
+    const sqliteUserId = req.user.sqliteId || req.user.id;
     let submission = await query.get(
-      `SELECT * FROM submissions WHERE test_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1`,
-      [testId, req.user.id]
+      `SELECT * FROM submissions WHERE test_id = ? AND user_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1`,
+      [testId, sqliteUserId]
     ).catch(() => null);
 
     if (!submission && firebaseStore.isAvailable()) {
-      const subs = await firebaseStore.getStudentSubmissions(req.user.id);
+      const subs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
       submission = subs.find(s => String(s.test_id) === String(testId));
     }
 

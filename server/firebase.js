@@ -407,15 +407,21 @@ const firebaseStore = {
     }
   },
 
-  async getStudentSubmissions(userId) {
+  async getStudentSubmissions(userId, userEmail = null) {
     const rtdb = initFirebase();
     if (!rtdb) return [];
     try {
       const snap = await rtdb.ref('cbt/submissions').once('value');
       const val = snap.val();
       if (!val) return [];
+      const cleanEmail = userEmail ? String(userEmail).trim().toLowerCase() : null;
       return Object.values(val)
-        .filter(s => String(s.user_id) === String(userId))
+        .filter(s => {
+          if (cleanEmail && s.user_email) {
+            return String(s.user_email).trim().toLowerCase() === cleanEmail;
+          }
+          return String(s.user_id) === String(userId);
+        })
         .sort((a, b) => new Date(b.submitted_at || 0) - new Date(a.submitted_at || 0));
     } catch (e) {
       return [];

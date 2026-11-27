@@ -31,6 +31,14 @@ window.StudentModule = {
   bindButtons() {
     document.getElementById('btn-refresh-tests')?.addEventListener('click', () => this.loadCatalog());
     document.getElementById('btn-refresh-history')?.addEventListener('click', () => this.loadAttempts());
+
+    // Refresh test status & attempt history immediately when returning from the exam tab
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && App.token && window.location.hash.startsWith('#/student')) {
+        this.loadCatalog();
+        this.loadAttempts(true);
+      }
+    });
   },
 
   async loadDashboard() {
