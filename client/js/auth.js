@@ -74,6 +74,10 @@ window.AuthModule = {
         const batch = document.getElementById('reg-batch')?.value || '';
         const btn = document.getElementById('btn-submit-register');
 
+        if (!password || password.trim().length < 6) {
+          App.toast('Password must be at least 6 characters long.', 'error');
+          return;
+        }
         if (password !== confirmPassword) {
           App.toast('Passwords do not match. Please re-enter.', 'error');
           return;

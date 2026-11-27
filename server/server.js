@@ -6,10 +6,26 @@ const { initDatabase } = require('./db');
 
 const app = express();
 const PORT = process.env.PORT || 4000;
+app.set('trust proxy', 1);
 
-// Enable CORS for frontend deployment flexibility
+const DEFAULT_ALLOWED_ORIGINS = 'https://test-maker-delta.vercel.app,http://localhost:4000,http://localhost:3000';
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || DEFAULT_ALLOWED_ORIGINS)
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+// Restrict browser CORS requests to configured allowed origins (non-CORS/same-origin without Origin pass through)
 app.use(cors({
-  origin: '*',
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    const cleanOrigin = String(origin).trim().replace(/\/+$/, '');
+    if (allowedOrigins.includes(cleanOrigin)) {
+      return callback(null, true);
+    }
+    const err = new Error('Not allowed by CORS');
+    err.statusCode = 403;
+    return callback(err);
+  },
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'x-screen-size', 'x-timezone-offset']
 }));

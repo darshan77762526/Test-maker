@@ -738,7 +738,7 @@ router.get('/', authenticate, async (req, res) => {
         `SELECT t.id, t.test_code, t.title, t.description, t.duration_minutes, 
                 t.total_questions, t.subjects, t.hide_results_student, t.allow_retake,
                 t.marking_scheme, t.key_overrides, t.target_batches, t.target_emails, t.tab_switch_limit,
-                t.window_start, t.window_end, t.created_at,
+                t.practice_mode, t.window_start, t.window_end, t.created_at,
                 s.id AS submission_id, s.total_score, s.submitted_at
          FROM tests t
          LEFT JOIN submissions s ON s.id = (
@@ -784,6 +784,7 @@ router.get('/', authenticate, async (req, res) => {
                 target_batches: fbt.target_batches || [],
                 target_emails: fbt.target_emails || [],
                 tab_switch_limit: fbt.tab_switch_limit || 0,
+                practice_mode: Number(fbt.practice_mode) === 1 ? 1 : 0,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
                 created_at: fbt.created_at || new Date().toISOString(),
@@ -800,6 +801,7 @@ router.get('/', authenticate, async (req, res) => {
               if (fbt.target_batches !== undefined) existing.target_batches = fbt.target_batches;
               if (fbt.target_emails !== undefined) existing.target_emails = fbt.target_emails;
               if (fbt.tab_switch_limit !== undefined) existing.tab_switch_limit = fbt.tab_switch_limit;
+              if (fbt.practice_mode !== undefined) existing.practice_mode = Number(fbt.practice_mode) === 1 ? 1 : 0;
               if (fbt.duration_minutes) existing.duration_minutes = fbt.duration_minutes;
               if (fbt.title) existing.title = fbt.title;
               if (userSub && (!existing.submission_id || new Date(userSub.submitted_at || 0) >= new Date(existing.submitted_at || 0))) {
@@ -859,6 +861,7 @@ router.get('/', authenticate, async (req, res) => {
         targetBatches,
         isPrivateForCandidate: targetEmails.length > 0,
         tabSwitchLimit: Number(t.tab_switch_limit) || 0,
+        practiceMode: Number(t.practice_mode) === 1,
         createdAt: t.created_at,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
@@ -1017,8 +1020,22 @@ router.get('/:id/run', authenticate, async (req, res) => {
     const testId = req.params.id;
     let test = await query.get('SELECT * FROM tests WHERE (id = ? OR test_code = ?) AND is_active = 1', [testId, testId]).catch(() => null);
 
-    if (!test && firebaseStore.isAvailable()) {
-      test = await firebaseStore.getTest(testId);
+    if (firebaseStore.isAvailable()) {
+      const fbTest = await firebaseStore.getTest((test && test.id) || testId);
+      if (!test) {
+        test = fbTest;
+      } else if (fbTest) {
+        if (fbTest.practice_mode !== undefined) test.practice_mode = Number(fbTest.practice_mode) === 1 ? 1 : 0;
+        if (fbTest.is_active !== undefined) test.is_active = fbTest.is_active === 0 ? 0 : 1;
+        if (fbTest.allow_retake !== undefined) test.allow_retake = fbTest.allow_retake === 0 ? 0 : 1;
+        if (fbTest.window_start !== undefined) test.window_start = fbTest.window_start;
+        if (fbTest.window_end !== undefined) test.window_end = fbTest.window_end;
+        if (fbTest.marking_scheme !== undefined) test.marking_scheme = fbTest.marking_scheme;
+        if (fbTest.key_overrides !== undefined) test.key_overrides = fbTest.key_overrides;
+        if (fbTest.target_batches !== undefined) test.target_batches = fbTest.target_batches;
+        if (fbTest.target_emails !== undefined) test.target_emails = fbTest.target_emails;
+        if (fbTest.tab_switch_limit !== undefined) test.tab_switch_limit = fbTest.tab_switch_limit;
+      }
     }
 
     if (!test || (test.is_active === 0 && req.user.role !== 'ADMIN')) {
@@ -1084,7 +1101,8 @@ router.get('/:id/run', authenticate, async (req, res) => {
     const markingScheme = resolveMarkingScheme(test.marking_scheme);
     const keyOverrides = normalizeKeyOverrides(test.key_overrides);
 
-    // Strip official answers from HTML source during active exam attempts (keeps full answers on Rewatch!)
+    // Strip official answers & solutions from HTML in strict mode (skip if practice_mode === 1 or on Rewatch!)
+    const isPracticeMode = Number(test.practice_mode) === 1;
     let serverGraded = false;
     let savedDraft = null;
     if (!pastSubmission) {
@@ -1093,8 +1111,10 @@ router.get('/:id/run', authenticate, async (req, res) => {
         if (firebaseStore.isAvailable()) {
           firebaseStore.saveTestAnswers(String(test.id), extractedKeys).catch(() => {});
         }
-        html = stripAnswersFromHtml(html);
-        serverGraded = true;
+        if (!isPracticeMode) {
+          html = stripAnswersFromHtml(html);
+          serverGraded = true;
+        }
       }
 
       // Load active mid-exam crash/reload recovery draft if one exists
@@ -1137,7 +1157,8 @@ router.get('/:id/run', authenticate, async (req, res) => {
           unattemptedCount: rewatchGraded.unattemptedCount,
           accuracy: rewatchGraded.accuracy,
           subjectStats: rewatchGraded.subjectStats,
-          answerKey: rewatchGraded.answerKey
+          answerKey: rewatchGraded.answerKey,
+          solImgMap: rewatchGraded.solImgMap || {}
         };
       }
     }
@@ -1149,6 +1170,7 @@ router.get('/:id/run', authenticate, async (req, res) => {
       pastSubmission,
       {
         serverGraded,
+        practiceMode: isPracticeMode,
         rollNo: `NTA-${String(req.user.id).slice(-6)}`,
         testCode: test.test_code,
         durationMinutes: test.duration_minutes,
@@ -1200,6 +1222,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
     const { answerKeyMap, markingScheme, keyOverrides } = await loadTestGradingContext(test, testId);
 
     let gradedAnswerKey = null;
+    let gradedSolImgMap = {};
     let subjectStats = [];
     let questionResults = [];
     const serverGraded = gradeSubmission(answersJson, answerKeyMap, markingScheme, keyOverrides);
@@ -1214,6 +1237,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       maxMarks = serverGraded.maxMarks;
       accuracy = serverGraded.accuracy;
       gradedAnswerKey = serverGraded.answerKey;
+      gradedSolImgMap = serverGraded.solImgMap || {};
       subjectStats = serverGraded.subjectStats || [];
       questionResults = serverGraded.questionResults || [];
     } else {
@@ -1310,6 +1334,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       maxMarks,
       accuracy,
       answerKey: gradedAnswerKey,
+      solImgMap: gradedSolImgMap,
       subjectStats,
       markingScheme,
       serverSummary: {
@@ -1319,6 +1344,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
         unattemptedCount,
         maxMarks,
         accuracy,
+        solImgMap: gradedSolImgMap,
         subjectStats,
         questionResults
       }

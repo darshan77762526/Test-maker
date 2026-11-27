@@ -6,11 +6,21 @@ window.StudentModule = {
   bookmarksCache: [],
 
   escHtml(str) {
-    return String(str ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+    return typeof window.escapeHtml === 'function'
+      ? window.escapeHtml(str)
+      : String(str ?? '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+  },
+
+  safeImgSrc(url) {
+    const raw = String(url ?? '').trim();
+    if (/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(raw)) return raw;
+    if (/^https?:\/\/[^\s"'<>]+$/i.test(raw)) return raw;
+    return '';
   },
 
   init() {
@@ -168,7 +178,11 @@ window.StudentModule = {
         : '';
 
       const strictBadge = test.tabSwitchLimit > 0
-        ? `<span class="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold">Max ${test.tabSwitchLimit} Tab Switches</span>`
+        ? `<span class="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold">Max ${escapeHtml(test.tabSwitchLimit)} Tab Switches</span>`
+        : '';
+
+      const practiceBadge = test.practiceMode
+        ? `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold"><i class="fa-solid fa-lightbulb mr-1"></i>Practice Mode</span>`
         : '';
 
       const now = new Date();
@@ -217,7 +231,7 @@ window.StudentModule = {
           `;
         } else {
           retakeBtn = `
-            <button type="button" onclick="App.launchTestWindow('${test.id}', true)" class="py-2 bg-amber-500 hover:bg-amber-600 text-slate-900 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center cursor-pointer">
+            <button type="button" data-test-id="${escapeHtml(test.id)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), true)" class="py-2 bg-amber-500 hover:bg-amber-600 text-slate-900 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center cursor-pointer">
               <i class="fa-solid fa-rotate-right"></i>
               <span>Retake</span>
             </button>
@@ -228,10 +242,10 @@ window.StudentModule = {
           <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
             <div class="flex items-center justify-between">
               <span class="text-[10px] font-bold text-emerald-700 uppercase tracking-wider">Completed Attempt</span>
-              <span class="text-xs font-extrabold ${test.userScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">Score: ${test.userScore !== null ? test.userScore : 0}</span>
+              <span class="text-xs font-extrabold ${test.userScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">Score: ${test.userScore !== null ? escapeHtml(test.userScore) : 0}</span>
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
-              <button type="button" onclick="App.launchTestWindow('${test.id}', false)" class="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center cursor-pointer">
+              <button type="button" data-test-id="${escapeHtml(test.id)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), false)" class="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center cursor-pointer">
                 <i class="fa-solid fa-square-poll-vertical"></i>
                 <span>Rewatch</span>
               </button>
@@ -255,7 +269,7 @@ window.StudentModule = {
         `;
       } else {
         actionSection = `
-          <button type="button" onclick="App.launchTestWindow('${test.id}', false)" class="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
+          <button type="button" data-test-id="${escapeHtml(test.id)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), false)" class="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
             <span>Enter CBT Examination</span>
             <i class="fa-solid fa-arrow-right"></i>
           </button>
@@ -266,19 +280,20 @@ window.StudentModule = {
         <div class="bg-white rounded-2xl border border-slate-200 shadow-sm hover:shadow-md transition overflow-hidden flex flex-col justify-between p-5 space-y-4">
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 uppercase">${this.escHtml(test.testCode)}</span>
+              <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 uppercase">${escapeHtml(test.testCode)}</span>
               <div class="flex items-center gap-2">
                 ${windowBadge}
-                <span class="text-[11px] text-slate-500 font-medium"><i class="fa-regular fa-clock mr-1 text-slate-400"></i>${test.durationMinutes} Mins (${durationHours}h)</span>
+                <span class="text-[11px] text-slate-500 font-medium"><i class="fa-regular fa-clock mr-1 text-slate-400"></i>${escapeHtml(test.durationMinutes)} Mins (${escapeHtml(durationHours)}h)</span>
               </div>
             </div>
-            <h4 class="font-bold text-base text-slate-900 leading-snug">${this.escHtml(test.title)}</h4>
-            <p class="text-xs text-slate-500 line-clamp-2">${this.escHtml(test.description || 'Official Computer Based Test')}</p>
+            <h4 class="font-bold text-base text-slate-900 leading-snug">${escapeHtml(test.title)}</h4>
+            <p class="text-xs text-slate-500 line-clamp-2">${escapeHtml(test.description || 'Official Computer Based Test')}</p>
             <div class="flex flex-wrap gap-1.5 pt-1">
               ${subjectBadges}
-              <span class="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200 text-[11px] font-medium">${test.totalQuestions} Questions</span>
+              <span class="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200 text-[11px] font-medium">${escapeHtml(test.totalQuestions)} Questions</span>
               ${batchBadge}
               ${privateBadge}
+              ${practiceBadge}
               ${strictBadge}
             </div>
           </div>
@@ -327,30 +342,30 @@ window.StudentModule = {
         return `
           <tr class="hover:bg-slate-50 transition">
             <td class="py-3 px-4">
-              <div class="font-bold text-slate-900">${this.escHtml(a.testTitle)}</div>
-              <div class="text-[11px] font-mono text-slate-500">${this.escHtml(a.testCode)}</div>
+              <div class="font-bold text-slate-900">${escapeHtml(a.testTitle)}</div>
+              <div class="text-[11px] font-mono text-slate-500">${escapeHtml(a.testCode)}</div>
             </td>
             <td class="py-3 px-4 text-center font-extrabold text-sm ${a.totalScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">
-              ${a.totalScore} <span class="text-slate-400 font-normal text-[11px]">/ ${a.maxMarks}</span>
+              ${escapeHtml(a.totalScore)} <span class="text-slate-400 font-normal text-[11px]">/ ${escapeHtml(a.maxMarks)}</span>
             </td>
-            <td class="py-3 px-4 text-center font-bold text-slate-700">${a.accuracy}%</td>
+            <td class="py-3 px-4 text-center font-bold text-slate-700">${escapeHtml(a.accuracy)}%</td>
             <td class="py-3 px-4 text-center text-[11px]">
-              <span class="text-emerald-700 font-bold">${a.correct}</span> / 
-              <span class="text-red-600 font-bold">${a.incorrect}</span> / 
-              <span class="text-slate-400">${a.unattempted}</span>
+              <span class="text-emerald-700 font-bold">${escapeHtml(a.correct)}</span> / 
+              <span class="text-red-600 font-bold">${escapeHtml(a.incorrect)}</span> / 
+              <span class="text-slate-400">${escapeHtml(a.unattempted)}</span>
             </td>
             <td class="py-3 px-4 text-center text-slate-600 font-mono text-xs">${timeMins}m</td>
-            <td class="py-3 px-4 text-slate-500 text-xs">${new Date(a.submittedAt).toLocaleDateString()} ${new Date(a.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
+            <td class="py-3 px-4 text-slate-500 text-xs">${escapeHtml(new Date(a.submittedAt).toLocaleDateString())} ${escapeHtml(new Date(a.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</td>
             <td class="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-              <button type="button" onclick="StudentModule.openAnalysisModal('${a.id}')" class="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] rounded transition cursor-pointer">
+              <button type="button" data-sub-id="${escapeHtml(a.id)}" onclick="StudentModule.openAnalysisModal(this.getAttribute('data-sub-id'))" class="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] rounded transition cursor-pointer">
                 <i class="fa-solid fa-chart-pie"></i>
                 <span>Analysis</span>
               </button>
-              <button type="button" onclick="App.launchTestWindow('${a.testId}', false)" class="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition cursor-pointer">
+              <button type="button" data-test-id="${escapeHtml(a.testId)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), false)" class="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition cursor-pointer">
                 <i class="fa-solid fa-eye"></i>
                 <span>Rewatch</span>
               </button>
-              <button type="button" onclick="App.launchTestWindow('${a.testId}', true)" class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition cursor-pointer">
+              <button type="button" data-test-id="${escapeHtml(a.testId)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), true)" class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition cursor-pointer">
                 <i class="fa-solid fa-rotate-right"></i>
                 <span>Retake</span>
               </button>
@@ -438,19 +453,28 @@ window.StudentModule = {
       return `
         <div class="px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-50">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="font-extrabold text-slate-900">Q.${r.num}</span>
-            <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-semibold text-[10px]">${this.escHtml(r.subject)}</span>
+            <span class="font-extrabold text-slate-900">Q.${escapeHtml(r.num)}</span>
+            <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-semibold text-[10px]">${escapeHtml(r.subject)}</span>
             ${tagBadge(r.behavior)}
-            <span class="font-mono text-[11px] text-slate-600">You: <strong>${this.escHtml(r.response || '--')}</strong> • Key: <strong class="text-emerald-700">${this.escHtml(r.officialAnswer)}</strong></span>
+            <span class="font-mono text-[11px] text-slate-600">You: <strong>${escapeHtml(r.response || '--')}</strong> • Key: <strong class="text-emerald-700">${escapeHtml(r.officialAnswer)}</strong></span>
           </div>
           <div class="flex items-center gap-2">
-            <span class="font-mono text-slate-500 text-[11px]">${r.timeSec}s</span>
-            <span class="font-bold text-[11px] ${r.marks > 0 ? 'text-emerald-700' : r.marks < 0 ? 'text-red-600' : 'text-slate-400'}">${r.marks > 0 ? '+' + r.marks : r.marks}</span>
-            <button type="button" onclick="StudentModule.toggleBookmarkFromAnalysis('${this.escHtml(testId)}','${this.escHtml(testTitle)}','${r.num}','${this.escHtml(r.subject)}','${this.escHtml(r.type)}','${this.escHtml(r.response || '')}','${this.escHtml(r.officialAnswer || '')}', this)" class="px-2 py-1 rounded border text-[11px] font-bold ${isBm ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'}">${isBm ? '★ Saved' : '☆ Save'}</button>
+            <span class="font-mono text-slate-500 text-[11px]">${escapeHtml(r.timeSec)}s</span>
+            <span class="font-bold text-[11px] ${r.marks > 0 ? 'text-emerald-700' : r.marks < 0 ? 'text-red-600' : 'text-slate-400'}">${r.marks > 0 ? '+' + escapeHtml(r.marks) : escapeHtml(r.marks)}</span>
+            <button type="button" data-qnum="${escapeHtml(r.num)}" onclick="StudentModule.toggleBookmarkByQNum(this.getAttribute('data-qnum'), this)" class="px-2 py-1 rounded border text-[11px] font-bold ${isBm ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'}">${isBm ? '★ Saved' : '☆ Save'}</button>
           </div>
         </div>
       `;
     }).join('');
+  },
+
+  toggleBookmarkByQNum(qNum, btnEl) {
+    if (!this.analysisCache || !this.analysisCache.attempt) return;
+    const rows = this.analysisCache.questionBreakdown || [];
+    const r = rows.find(item => String(item.num) === String(qNum));
+    if (!r) return;
+    const { testId, testTitle } = this.analysisCache.attempt;
+    return this.toggleBookmarkFromAnalysis(testId, testTitle, r.num, r.subject, r.type, r.response || '', r.officialAnswer || '', btnEl);
   },
 
   async toggleBookmarkFromAnalysis(testId, testTitle, qNum, subject, qType, userResponse, officialAnswer, btnEl) {
@@ -528,22 +552,28 @@ window.StudentModule = {
       <div class="border border-slate-200 rounded-xl p-4 bg-slate-50/70 space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[11px]">★ Q.${this.escHtml(b.qNum)}</span>
-            <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold text-[10px]">${this.escHtml(b.subject || 'General')}</span>
-            <span class="text-xs font-bold text-slate-800">${this.escHtml(b.testTitle || 'CBT Paper')}</span>
+            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[11px]">★ Q.${escapeHtml(b.qNum)}</span>
+            <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold text-[10px]">${escapeHtml(b.subject || 'General')}</span>
+            <span class="text-xs font-bold text-slate-800">${escapeHtml(b.testTitle || 'CBT Paper')}</span>
           </div>
           <div class="flex items-center gap-1.5">
-            <button type="button" onclick="StudentModule.viewBookmarkQuestion('${this.escHtml(b.testId)}','${this.escHtml(b.qNum)}','${this.escHtml(b.testTitle)}','${this.escHtml(b.userResponse)}','${this.escHtml(b.officialAnswer)}')" class="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-bold">View Question</button>
-            <button type="button" onclick="StudentModule.deleteBookmark('${this.escHtml(b.id)}')" class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-[11px] font-bold">Remove</button>
+            <button type="button" data-bm-id="${escapeHtml(b.id)}" onclick="StudentModule.openBookmarkById(this.getAttribute('data-bm-id'))" class="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-bold">View Question</button>
+            <button type="button" data-bm-id="${escapeHtml(b.id)}" onclick="StudentModule.deleteBookmark(this.getAttribute('data-bm-id'))" class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg text-[11px] font-bold">Remove</button>
           </div>
         </div>
-        ${b.qText ? `<p class="text-xs text-slate-700 leading-relaxed">${this.escHtml(b.qText)}</p>` : ''}
+        ${b.qText ? `<p class="text-xs text-slate-700 leading-relaxed">${escapeHtml(b.qText)}</p>` : ''}
         <div class="flex flex-wrap gap-4 text-[11px] font-mono pt-1">
-          <span>Your Answer: <strong class="text-red-600">${this.escHtml(b.userResponse || 'Unattempted')}</strong></span>
-          <span>Official Key: <strong class="text-emerald-700">${this.escHtml(b.officialAnswer || '--')}</strong></span>
+          <span>Your Answer: <strong class="text-red-600">${escapeHtml(b.userResponse || 'Unattempted')}</strong></span>
+          <span>Official Key: <strong class="text-emerald-700">${escapeHtml(b.officialAnswer || '--')}</strong></span>
         </div>
       </div>
     `).join('');
+  },
+
+  openBookmarkById(bmId) {
+    const b = (this.bookmarksCache || []).find(item => String(item.id) === String(bmId));
+    if (!b) return;
+    return this.viewBookmarkQuestion(b.testId, b.qNum, b.testTitle, b.userResponse, b.officialAnswer);
   },
 
   async viewBookmarkQuestion(testId, qNum, testTitle, userResp, officialAns) {
@@ -556,22 +586,25 @@ window.StudentModule = {
     modal.classList.remove('hidden');
 
     try {
-      const res = await App.apiFetch(`/api/tests/${testId}/question/${qNum}`);
+      const res = await App.apiFetch(`/api/tests/${encodeURIComponent(testId)}/question/${encodeURIComponent(qNum)}`);
       const data = await App.safeJson(res);
       if (!res.ok || !data.question) throw new Error(data.error || 'Question unavailable');
       const q = data.question;
+      const safeQImg = this.safeImgSrc(q.qImg);
+      const safeSolImg = this.safeImgSrc(q.solImg);
       document.getElementById('bmq-meta').innerText = `${q.subject} • ${q.type}`;
       body.innerHTML = `
-        <div class="text-sm text-slate-900 font-medium leading-relaxed">${this.escHtml(q.text)}</div>
-        ${q.qImg ? `<div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center"><img src="${q.qImg}" alt="Question Diagram" class="max-h-72 mx-auto rounded object-contain" /></div>` : ''}
-        ${Array.isArray(q.options) && q.options.length ? `<div class="space-y-1.5">${q.options.map((o, i) => `<div class="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs"><strong>(${i + 1})</strong> ${this.escHtml(typeof o === 'object' ? (o.text || JSON.stringify(o)) : o)}</div>`).join('')}</div>` : ''}
+        <div class="text-sm text-slate-900 font-medium leading-relaxed">${escapeHtml(q.text)}</div>
+        ${safeQImg ? `<div class="bg-slate-50 border border-slate-200 rounded-xl p-3 text-center"><img src="${escapeHtml(safeQImg)}" alt="Question Diagram" class="max-h-72 mx-auto rounded object-contain" /></div>` : ''}
+        ${Array.isArray(q.options) && q.options.length ? `<div class="space-y-1.5">${q.options.map((o, i) => `<div class="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs"><strong>(${i + 1})</strong> ${escapeHtml(typeof o === 'object' ? (o.text || JSON.stringify(o)) : o)}</div>`).join('')}</div>` : ''}
         <div class="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex flex-wrap gap-6 font-mono text-xs">
-          <span>Your Answer: <strong class="text-red-600">${this.escHtml(userResp || 'Unattempted')}</strong></span>
-          <span>Official Answer Key: <strong class="text-emerald-800">${this.escHtml(q.answer || officialAns)}</strong></span>
+          <span>Your Answer: <strong class="text-red-600">${escapeHtml(userResp || 'Unattempted')}</strong></span>
+          <span>Official Answer Key: <strong class="text-emerald-800">${escapeHtml(q.answer || officialAns)}</strong></span>
         </div>
+        ${safeSolImg ? `<div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1"><div class="text-[11px] font-bold text-sky-900 uppercase">Solution</div><img src="${escapeHtml(safeSolImg)}" alt="Solution Diagram" class="max-h-72 mx-auto rounded object-contain" /></div>` : ''}
       `;
     } catch (err) {
-      body.innerHTML = `<div class="py-6 text-center text-red-500">${this.escHtml(err.message)}</div>`;
+      body.innerHTML = `<div class="py-6 text-center text-red-500">${escapeHtml(err.message)}</div>`;
     }
   },
 
@@ -646,7 +679,7 @@ window.StudentModule = {
         else if (st === 'REJECTED') pill = `<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold text-[10px]">Declined</span>`;
 
         const launchBtn = (st === 'PUBLISHED' && r.published_test_id)
-          ? `<button type="button" onclick="App.launchTestWindow('${this.escHtml(r.published_test_id)}', false)" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold">Start Custom Test →</button>`
+          ? `<button type="button" data-test-id="${escapeHtml(r.published_test_id)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), false)" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold">Start Custom Test →</button>`
           : '';
 
         const sizeMb = r.file_size ? `${(r.file_size / 1024 / 1024).toFixed(2)} MB` : '';

@@ -49,7 +49,7 @@ function normalizeKeyOverrides(input) {
   if (typeof obj === 'string') {
     try { obj = JSON.parse(obj); } catch (e) { return {}; }
   }
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  if (!obj || typeof obj !== 'object') return {};
   const clean = {};
   for (const [k, v] of Object.entries(obj)) {
     if (!v || typeof v !== 'object') continue;
@@ -99,6 +99,140 @@ function findQuestionsArrayBounds(htmlContent) {
   return null;
 }
 
+function extractStringProp(objStr, propName) {
+  const rx = new RegExp(`["']?${propName}["']?\\s*:\\s*(['"])`);
+  const m = rx.exec(objStr);
+  if (!m) return '';
+  const quote = m[1];
+  let out = '';
+  let escaped = false;
+  for (let i = m.index + m[0].length; i < objStr.length; i++) {
+    const ch = objStr[i];
+    if (escaped) {
+      out += '\\' + ch;
+      escaped = false;
+    } else if (ch === '\\') {
+      escaped = true;
+    } else if (ch === quote) {
+      break;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
+ * Strip specified object properties inside non-strict JSON JS array literals in O(n).
+ */
+function maskPropsInArrayLiteral(slice, propNames) {
+  const targets = new Set(propNames);
+  let out = '';
+  let i = 0;
+  let inStr = null;
+  let escaped = false;
+
+  while (i < slice.length) {
+    const ch = slice[i];
+    if (inStr) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === inStr) {
+        inStr = null;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'" || ch === '`') {
+      // Check if this quoted string is an object property key e.g. "answer": or 'solImg':
+      let j = i + 1;
+      let keyName = '';
+      let keyEsc = false;
+      while (j < slice.length) {
+        const c = slice[j];
+        if (keyEsc) {
+          keyName += c;
+          keyEsc = false;
+        } else if (c === '\\') {
+          keyEsc = true;
+        } else if (c === ch) {
+          break;
+        } else {
+          keyName += c;
+        }
+        j++;
+      }
+      if (j < slice.length && slice[j] === ch && targets.has(keyName)) {
+        let k = j + 1;
+        while (k < slice.length && /\s/.test(slice[k])) k++;
+        if (slice[k] === ':') {
+          out += slice.slice(i, k + 1) + ' ""';
+          k++;
+          while (k < slice.length && /\s/.test(slice[k])) k++;
+          const valStart = slice[k];
+          if (valStart === '"' || valStart === "'" || valStart === '`') {
+            k++;
+            let vEsc = false;
+            while (k < slice.length) {
+              if (vEsc) vEsc = false;
+              else if (slice[k] === '\\') vEsc = true;
+              else if (slice[k] === valStart) { k++; break; }
+              k++;
+            }
+          } else {
+            while (k < slice.length && !/[,}\]\r\n]/.test(slice[k])) k++;
+          }
+          i = k;
+          continue;
+        }
+      }
+      inStr = ch;
+      out += ch;
+      i++;
+      continue;
+    }
+
+    // Check unquoted identifier key e.g. answer: or solImg:
+    if (/[a-zA-Z_$]/.test(ch) && (i === 0 || !/[a-zA-Z0-9_$]/.test(slice[i - 1]))) {
+      let j = i;
+      while (j < slice.length && /[a-zA-Z0-9_$]/.test(slice[j])) j++;
+      const ident = slice.slice(i, j);
+      if (targets.has(ident)) {
+        let k = j;
+        while (k < slice.length && /\s/.test(slice[k])) k++;
+        if (slice[k] === ':') {
+          out += slice.slice(i, k + 1) + ' ""';
+          k++;
+          while (k < slice.length && /\s/.test(slice[k])) k++;
+          const valStart = slice[k];
+          if (valStart === '"' || valStart === "'" || valStart === '`') {
+            k++;
+            let vEsc = false;
+            while (k < slice.length) {
+              if (vEsc) vEsc = false;
+              else if (slice[k] === '\\') vEsc = true;
+              else if (slice[k] === valStart) { k++; break; }
+              k++;
+            }
+          } else {
+            while (k < slice.length && !/[,}\]\r\n]/.test(slice[k])) k++;
+          }
+          i = k;
+          continue;
+        }
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 /**
  * Extract full array of QUESTIONS objects cleanly (JSON.parse primary, brace parser fallback).
  */
@@ -140,6 +274,7 @@ function parseQuestionsArray(htmlContent) {
         const subMatch = objStr.match(/["']?subject["']?\s*:\s*["']([^"']+)["']/);
         const secMatch = objStr.match(/["']?section["']?\s*:\s*["']([^"']+)["']/);
         const textMatch = objStr.match(/["']?text["']?\s*:\s*"((?:\\.|[^"\\])*)"/);
+        const solImg = extractStringProp(objStr, 'solImg');
         if (numMatch) {
           const ansVal = ansMatch ? (ansMatch[1] ?? ansMatch[2] ?? ansMatch[3] ?? '') : '';
           list.push({
@@ -148,7 +283,8 @@ function parseQuestionsArray(htmlContent) {
             type: typeMatch ? typeMatch[1].trim() : 'MCQ',
             subject: subMatch ? subMatch[1].trim() : 'General',
             section: secMatch ? secMatch[1].trim() : '',
-            text: textMatch ? textMatch[1] : ''
+            text: textMatch ? textMatch[1] : '',
+            solImg
           });
         }
         objStart = -1;
@@ -159,7 +295,7 @@ function parseQuestionsArray(htmlContent) {
 }
 
 /**
- * Extract map of { [questionNum]: { answer, type, subject, section } } from CBT HTML.
+ * Extract map of { [questionNum]: { answer, type, subject, section, solImg } } from CBT HTML.
  */
 function extractAnswerKeyMap(htmlContent) {
   const questions = parseQuestionsArray(htmlContent);
@@ -170,7 +306,8 @@ function extractAnswerKeyMap(htmlContent) {
         answer: String(q.answer).trim(),
         type: String(q.type || 'MCQ').trim(),
         subject: String(q.subject || 'General').trim(),
-        section: String(q.section || '').trim()
+        section: String(q.section || '').trim(),
+        solImg: q.solImg ? String(q.solImg) : ''
       };
     }
   }
@@ -210,12 +347,13 @@ function extractSingleQuestionDetail(htmlContent, qNum) {
     text: String(target.text || ''),
     options: Array.isArray(target.options) ? target.options : [],
     qImg: target.qImg || null,
+    solImg: target.solImg || null,
     answer: target.answer !== undefined ? String(target.answer).trim() : ''
   };
 }
 
 /**
- * Strip official answers inside QUESTIONS array before serving HTML to active test-takers.
+ * Strip official answers and inline solution images inside QUESTIONS array before serving HTML in strict exam mode.
  */
 function stripAnswersFromHtml(htmlContent) {
   const bounds = findQuestionsArrayBounds(htmlContent);
@@ -230,13 +368,14 @@ function stripAnswersFromHtml(htmlContent) {
         if (!q || typeof q !== 'object') return q;
         const copy = { ...q };
         if ('answer' in copy) copy.answer = '';
+        if ('solImg' in copy) copy.solImg = '';
         return copy;
       });
       return htmlContent.slice(0, bounds.openIdx) + JSON.stringify(stripped) + htmlContent.slice(bounds.closeIdx + 1);
     }
   } catch (e) {}
 
-  const masked = slice.replace(/(["']?answer["']?\s*:\s*)(?:"[^"]*"|'[^']*'|-?\d+(?:\.\d+)?)/g, '$1""');
+  const masked = maskPropsInArrayLiteral(slice, ['answer', 'solImg']);
   return htmlContent.slice(0, bounds.openIdx) + masked + htmlContent.slice(bounds.closeIdx + 1);
 }
 
@@ -303,7 +442,10 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
     answers = {};
   }
 
-  const keys = Object.keys(answerKeyMap || {});
+  const keys = Object.keys(answerKeyMap || {}).filter(k => {
+    const v = answerKeyMap[k];
+    return v !== null && v !== undefined && v !== '';
+  });
   if (keys.length === 0) return null;
 
   const scheme = resolveMarkingScheme(markingSchemeInput);
@@ -316,6 +458,7 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
   let maxMarks = 0;
 
   const flatKey = {};
+  const solImgMap = {};
   const subjectBuckets = new Map();
   const questionResults = [];
 
@@ -327,11 +470,15 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
     const qType = typeof meta === 'object' ? (meta.type || 'MCQ') : 'MCQ';
     const subject = (typeof meta === 'object' && meta.subject) ? meta.subject : 'General';
     const section = (typeof meta === 'object' && meta.section) ? meta.section : '';
+    const solImg = (typeof meta === 'object' && meta && meta.solImg) ? String(meta.solImg) : '';
 
     const ov = overrides[String(qNum)];
     const isBonus = ov && ov.action === 'bonus';
     const official = (ov && ov.action === 'override' && ov.answer !== '') ? ov.answer : baseOfficial;
     flatKey[qNum] = isBonus ? 'BONUS' : official;
+    if (solImg) {
+      solImgMap[qNum] = solImg;
+    }
 
     const isNum = isNumericalQuestionType(qType, section);
     const posMark = isNum ? scheme.numCorrect : scheme.mcqCorrect;
@@ -378,7 +525,7 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
       qStatus = 'unattempted';
       unattemptedCount += 1;
       bucket.unattempted += 1;
-    } else if (entry && entry.status && entry.status !== 'answered' && entry.status !== 'answered_marked' && !respStr) {
+    } else if (entry && entry.status && entry.status !== 'answered' && entry.status !== 'answered_marked') {
       qStatus = 'unattempted';
       unattemptedCount += 1;
       bucket.unattempted += 1;
@@ -436,6 +583,7 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
     accuracy,
     totalQuestions: keys.length,
     answerKey: flatKey,
+    solImgMap,
     markingScheme: scheme,
     keyOverrides: overrides,
     subjectStats,

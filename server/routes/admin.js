@@ -111,6 +111,7 @@ async function publishParsedTest({
   targetEmails = [],
   fulfilledRequestId = null,
   tabSwitchLimit = 0,
+  practiceMode = '0',
   windowStartRaw = null,
   windowEndRaw = null
 }) {
@@ -151,6 +152,7 @@ async function publishParsedTest({
   }
 
   const switchLimit = Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0));
+  const practiceFlag = parseBinaryFlag(practiceMode, 0);
   const windowStart = normalizeWindowDate(windowStartRaw);
   const windowEnd = normalizeWindowDate(windowEndRaw);
 
@@ -170,8 +172,8 @@ async function publishParsedTest({
 
   await query.run(
     `INSERT OR REPLACE INTO tests 
-     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, target_emails, tab_switch_limit, window_start, window_end, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, target_emails, tab_switch_limit, practice_mode, window_start, window_end, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     [
       testId,
       testCode,
@@ -188,6 +190,7 @@ async function publishParsedTest({
       JSON.stringify(cleanBatches),
       JSON.stringify(cleanEmails),
       switchLimit,
+      practiceFlag,
       windowStart,
       windowEnd
     ]
@@ -210,6 +213,7 @@ async function publishParsedTest({
       target_batches: cleanBatches,
       target_emails: cleanEmails,
       tab_switch_limit: switchLimit,
+      practice_mode: practiceFlag,
       window_start: windowStart,
       window_end: windowEnd,
       is_active: 1,
@@ -250,6 +254,7 @@ async function publishParsedTest({
     targetBatches: cleanBatches,
     targetEmails: cleanEmails,
     tabSwitchLimit: switchLimit,
+    practiceMode: practiceFlag === 1,
     windowStart,
     windowEnd
   };
@@ -479,6 +484,7 @@ router.post('/upload', singleUploadMiddleware, async (req, res) => {
       targetEmails: req.body.targetEmails,
       fulfilledRequestId: req.body.fulfilledRequestId,
       tabSwitchLimit: req.body.tabSwitchLimit,
+      practiceMode: req.body.practiceMode,
       windowStartRaw: req.body.windowStart,
       windowEndRaw: req.body.windowEnd
     });
@@ -535,6 +541,7 @@ router.post('/upload/finalize', async (req, res) => {
     targetEmails,
     fulfilledRequestId,
     tabSwitchLimit,
+    practiceMode,
     windowStart,
     windowEnd
   } = req.body || {};
@@ -578,6 +585,7 @@ router.post('/upload/finalize', async (req, res) => {
       targetEmails,
       fulfilledRequestId,
       tabSwitchLimit,
+      practiceMode,
       windowStartRaw: windowStart,
       windowEndRaw: windowEnd
     });
@@ -633,8 +641,8 @@ router.get('/tests', async (req, res) => {
               const fName = fbt.file_name || `test_${fbt.id}.html`;
               await query.run(
                 `INSERT OR REPLACE INTO tests 
-                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, target_emails, tab_switch_limit, window_start, window_end, is_active)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, target_emails, tab_switch_limit, practice_mode, window_start, window_end, is_active)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   fbt.id,
                   fbt.test_code,
@@ -647,10 +655,11 @@ router.get('/tests', async (req, res) => {
                   fbt.hide_results_student ? 1 : 0,
                   fbt.allow_retake === 0 ? 0 : 1,
                   fbt.marking_scheme ? (typeof fbt.marking_scheme === 'string' ? fbt.marking_scheme : JSON.stringify(fbt.marking_scheme)) : null,
-                  fbt.key_overrides ? (typeof fbt.key_overrides === 'string' ? fbt.key_overrides : JSON.stringify(fbt.key_overrides)) : '{}',
+                  JSON.stringify(normalizeKeyOverrides(fbt.key_overrides)),
                   JSON.stringify(parseTargetBatches(fbt.target_batches)),
                   JSON.stringify(parseTargetEmails(fbt.target_emails)),
                   Number(fbt.tab_switch_limit) || 0,
+                  Number(fbt.practice_mode) === 1 ? 1 : 0,
                   fbt.window_start || null,
                   fbt.window_end || null,
                   fbt.is_active === 0 ? 0 : 1
@@ -672,6 +681,7 @@ router.get('/tests', async (req, res) => {
                 target_batches: fbt.target_batches || [],
                 target_emails: fbt.target_emails || [],
                 tab_switch_limit: fbt.tab_switch_limit || 0,
+                practice_mode: Number(fbt.practice_mode) === 1 ? 1 : 0,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
                 is_active: fbt.is_active === 0 ? 0 : 1,
@@ -687,6 +697,7 @@ router.get('/tests', async (req, res) => {
               if (fbt.target_batches !== undefined) exists.target_batches = fbt.target_batches;
               if (fbt.target_emails !== undefined) exists.target_emails = fbt.target_emails;
               if (fbt.tab_switch_limit !== undefined) exists.tab_switch_limit = fbt.tab_switch_limit;
+              if (fbt.practice_mode !== undefined) exists.practice_mode = Number(fbt.practice_mode) === 1 ? 1 : 0;
               if (fbt.duration_minutes) exists.duration_minutes = fbt.duration_minutes;
               if (fbt.title) exists.title = fbt.title;
               if (fbt.window_start !== undefined) exists.window_start = fbt.window_start;
@@ -731,6 +742,7 @@ router.get('/tests', async (req, res) => {
         targetBatches: parseTargetBatches(t.target_batches),
         targetEmails: parseTargetEmails(t.target_emails),
         tabSwitchLimit: Number(t.tab_switch_limit) || 0,
+        practiceMode: Number(t.practice_mode) === 1,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
         isActive: t.is_active !== 0,
@@ -963,7 +975,8 @@ router.patch('/tests/:id', async (req, res) => {
       keyOverrides,
       targetBatches,
       targetEmails,
-      tabSwitchLimit
+      tabSwitchLimit,
+      practiceMode
     } = req.body;
 
     const updates = [];
@@ -1019,6 +1032,10 @@ router.patch('/tests/:id', async (req, res) => {
       updates.push('tab_switch_limit = ?');
       params.push(Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0)));
     }
+    if (practiceMode !== undefined) {
+      updates.push('practice_mode = ?');
+      params.push(parseBinaryFlag(practiceMode, 0));
+    }
 
     if (updates.length === 0) {
       return res.status(400).json({ error: 'No fields to update' });
@@ -1044,6 +1061,7 @@ router.patch('/tests/:id', async (req, res) => {
           if (targetBatches !== undefined) fbUpdate['target_batches'] = parseTargetBatches(targetBatches);
           if (targetEmails !== undefined) fbUpdate['target_emails'] = parseTargetEmails(targetEmails);
           if (tabSwitchLimit !== undefined) fbUpdate['tab_switch_limit'] = Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0));
+          if (practiceMode !== undefined) fbUpdate['practice_mode'] = parseBinaryFlag(practiceMode, 0);
           fbUpdate['updatedAt'] = new Date().toISOString();
           await rtdb.ref(`cbt/tests/${testId}`).update(fbUpdate);
           await firebaseStore.getTests(true);

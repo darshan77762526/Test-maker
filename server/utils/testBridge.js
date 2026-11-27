@@ -689,11 +689,95 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     });
 
     function evalExpr(expr) {
-      const clean = String(expr || '').replace(/[^0-9+*/().-]/g, '');
-      if (!clean) return '0';
-      const val = Function('"use strict"; return (' + clean + ')')();
-      if (typeof val === 'number' && isFinite(val)) return String(Number(val.toFixed(6)));
-      return 'Error';
+      const raw = String(expr || '').trim();
+      if (!raw) return '0';
+
+      // Tokenize numbers, arithmetic operators, and parentheses without eval/Function
+      const tokens = [];
+      let i = 0;
+      while (i < raw.length) {
+        const ch = raw[i];
+        if (/\\s/.test(ch)) { i++; continue; }
+        if ((ch >= '0' && ch <= '9') || ch === '.') {
+          let numStr = '';
+          let dotCount = 0;
+          while (i < raw.length && ((raw[i] >= '0' && raw[i] <= '9') || raw[i] === '.')) {
+            if (raw[i] === '.') dotCount++;
+            if (dotCount > 1) return 'Error';
+            numStr += raw[i++];
+          }
+          if (numStr === '.') return 'Error';
+          const parsed = Number(numStr);
+          if (!Number.isFinite(parsed)) return 'Error';
+          tokens.push({ type: 'num', value: parsed });
+          continue;
+        }
+        if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '(' || ch === ')') {
+          tokens.push({ type: ch, value: ch });
+          i++;
+          continue;
+        }
+        return 'Error';
+      }
+
+      if (tokens.length === 0) return '0';
+      let pos = 0;
+
+      function parseExpr(depth) {
+        if (depth > 80) throw new Error('Nesting limit exceeded');
+        let left = parseTerm(depth);
+        while (pos < tokens.length && (tokens[pos].type === '+' || tokens[pos].type === '-')) {
+          const op = tokens[pos++].type;
+          const right = parseTerm(depth);
+          left = op === '+' ? left + right : left - right;
+        }
+        return left;
+      }
+
+      function parseTerm(depth) {
+        let left = parseFactor(depth);
+        while (pos < tokens.length && (tokens[pos].type === '*' || tokens[pos].type === '/')) {
+          const op = tokens[pos++].type;
+          const right = parseFactor(depth);
+          left = op === '*' ? left * right : left / right;
+        }
+        return left;
+      }
+
+      function parseFactor(depth) {
+        if (pos >= tokens.length) throw new Error('Unexpected end of expression');
+        const tok = tokens[pos];
+        if (tok.type === '+' || tok.type === '-') {
+          pos++;
+          const v = parseFactor(depth + 1);
+          return tok.type === '-' ? -v : v;
+        }
+        if (tok.type === '(') {
+          pos++;
+          const inner = parseExpr(depth + 1);
+          if (pos >= tokens.length || tokens[pos].type !== ')') {
+            throw new Error('Unmatched parenthesis');
+          }
+          pos++;
+          return inner;
+        }
+        if (tok.type === 'num') {
+          pos++;
+          return tok.value;
+        }
+        throw new Error('Unexpected token');
+      }
+
+      try {
+        const val = parseExpr(0);
+        if (pos !== tokens.length || typeof val !== 'number' || !Number.isFinite(val)) {
+          return 'Error';
+        }
+        const normalized = Object.is(val, -0) ? 0 : Number(val.toFixed(6));
+        return String(normalized);
+      } catch (err) {
+        return 'Error';
+      }
     }
 
     drawer?.addEventListener('click', (e) => {
@@ -917,17 +1001,26 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     }
   }
 
-  function hydrateQuestionsFromKey(answerKey) {
-    if (!answerKey) return;
+  function hydrateQuestionsFromKey(answerKey, solImgMap) {
+    if (!answerKey && !solImgMap) return;
     try {
       const qs = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
       if (Array.isArray(qs)) {
         qs.forEach(q => {
-          const val = answerKey[String(q.num)];
-          if (val !== undefined) q.answer = val;
+          const k = String(q.num);
+          if (answerKey && answerKey[k] !== undefined) q.answer = answerKey[k];
+          if (solImgMap && solImgMap[k]) q.solImg = solImgMap[k];
         });
       }
     } catch (e) {}
+  }
+
+  function escBridgeText(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
   }
 
   // Ensure displayed scorecard reflects custom marking schemes, bonus drops & subject breakdown
@@ -957,7 +1050,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         }
         const rowsHtml = summary.subjectStats.map(s => (
           '<tr style="border-top:1px solid #e2e8f0;">' +
-            '<td style="padding:8px 10px; font-weight:700; color:#0f172a;">' + s.subject + '</td>' +
+            '<td style="padding:8px 10px; font-weight:700; color:#0f172a;">' + escBridgeText(s.subject) + '</td>' +
             '<td style="padding:8px 10px; text-align:center; font-weight:800; color:#0369a1;">' + s.score + ' / ' + s.maxMarks + '</td>' +
             '<td style="padding:8px 10px; text-align:center; font-weight:700; color:#047857;">' + s.accuracy + '%</td>' +
             '<td style="padding:8px 10px; text-align:center; font-size:12px;"><span style="color:#059669;font-weight:700;">' + s.correct + '</span> / <span style="color:#dc2626;font-weight:700;">' + s.incorrect + '</span> / <span style="color:#64748b;">' + s.unattempted + '</span></td>' +
@@ -1156,8 +1249,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       let resData = {};
       try { resData = raw ? JSON.parse(raw) : {}; } catch (e) {}
 
-      if (resData && resData.answerKey) {
-        hydrateQuestionsFromKey(resData.answerKey);
+      if (resData && (resData.answerKey || resData.solImgMap)) {
+        hydrateQuestionsFromKey(resData.answerKey, resData.solImgMap || (resData.serverSummary && resData.serverSummary.solImgMap));
       }
       if (resData && resData.serverSummary) {
         resSummary = resData.serverSummary;
@@ -1355,8 +1448,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         const retakeContainer = document.getElementById('cbt-retake-container');
         if (retakeContainer) retakeContainer.style.display = 'inline';
       }
-      if (PAST_SUMMARY && PAST_SUMMARY.answerKey) {
-        hydrateQuestionsFromKey(PAST_SUMMARY.answerKey);
+      if (PAST_SUMMARY && (PAST_SUMMARY.answerKey || PAST_SUMMARY.solImgMap)) {
+        hydrateQuestionsFromKey(PAST_SUMMARY.answerKey, PAST_SUMMARY.solImgMap);
       }
 
       setTimeout(() => {

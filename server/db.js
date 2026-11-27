@@ -105,6 +105,7 @@ async function initDatabase() {
       target_batches TEXT DEFAULT '[]',
       target_emails TEXT DEFAULT '[]',
       tab_switch_limit INTEGER DEFAULT 0,
+      practice_mode INTEGER DEFAULT 0,
       is_active INTEGER DEFAULT 1,
       window_start DATETIME,
       window_end DATETIME,
@@ -211,6 +212,7 @@ async function initDatabase() {
   await query.exec(`ALTER TABLE tests ADD COLUMN target_batches TEXT DEFAULT '[]'`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN target_emails TEXT DEFAULT '[]'`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN tab_switch_limit INTEGER DEFAULT 0`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN practice_mode INTEGER DEFAULT 0`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN proctoring_photos TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN violations_json TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN subject_stats_json TEXT`).catch(() => {});
@@ -292,6 +294,7 @@ async function initDatabase() {
             total_questions: 75,
             subjects: ['Physics', 'Chemistry', 'Mathematics'],
             hide_results_student: 0,
+            practice_mode: 0,
             is_active: 1,
             created_at: new Date().toISOString(),
             html_content: sampleContent

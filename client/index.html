@@ -552,6 +552,16 @@
               </div>
             </div>
 
+            <div class="bg-slate-50 border border-slate-200 rounded-lg p-4">
+              <label class="flex items-start gap-2.5 cursor-pointer text-xs">
+                <input type="checkbox" id="upload-practice-mode" class="mt-0.5 w-4 h-4 accent-sky-600 shrink-0" />
+                <span>
+                  <span class="font-bold text-slate-800 block">Practice Mode (Keep inline Answer Key &amp; Solutions visible during test)</span>
+                  <span class="text-[11px] text-slate-500">Enable for DPPs so students can reveal answers and solution images live while attempting. Leave unchecked for Strict Exam Mode.</span>
+                </span>
+              </label>
+            </div>
+
             <!-- Marking Scheme Template, Batch Targeting & Tab-Switch Strictness -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
@@ -865,15 +875,15 @@
 
   <!-- ================= EDIT TEST SETTINGS MODAL ================= -->
   <div id="modal-edit-test" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200">
-      <div class="nta-header text-white px-6 py-4 flex items-center justify-between">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+      <div class="nta-header text-white px-6 py-4 flex items-center justify-between shrink-0">
         <div>
           <h3 class="font-bold text-base">Edit Published CBT Paper</h3>
           <p class="text-xs text-slate-300" id="edit-test-code-label">CBT_CODE</p>
         </div>
         <button id="btn-close-edit-test" class="text-slate-300 hover:text-white text-xl leading-none">&times;</button>
       </div>
-      <form id="form-edit-test" class="p-6 space-y-4 text-xs">
+      <form id="form-edit-test" class="p-6 space-y-4 text-xs overflow-y-auto flex-1">
         <input type="hidden" id="edit-test-id" />
         <div>
           <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Test Title</label>
@@ -905,6 +915,10 @@
         <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg p-3">
           <span class="font-bold text-slate-700">Allow Candidate Retakes</span>
           <input type="checkbox" id="edit-test-retake" class="w-4 h-4 accent-sky-600" />
+        </div>
+        <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg p-3 gap-2">
+          <span class="font-bold text-slate-700">Practice Mode (Keep inline Answer Key &amp; Solutions visible during test)</span>
+          <input type="checkbox" id="edit-test-practice-mode" class="w-4 h-4 accent-sky-600 shrink-0" />
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>

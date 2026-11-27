@@ -10,12 +10,91 @@ const firebaseStore = require('../firebase');
 
 // Email regex validation
 const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+const REGISTER_WINDOW_MS = 60 * 60 * 1000;
+const REGISTER_MAX_ACCOUNTS = 5;
+
+function extractClientIp(req) {
+  let ip = req.headers['x-forwarded-for'] || req.headers['x-real-ip'] || req.ip || req.socket?.remoteAddress || '127.0.0.1';
+  if (typeof ip === 'string' && ip.includes(',')) {
+    ip = ip.split(',')[0].trim();
+  }
+  ip = String(ip || '127.0.0.1').trim();
+  if (ip.startsWith('::ffff:')) {
+    ip = ip.replace('::ffff:', '');
+  }
+  return ip || '127.0.0.1';
+}
+
+function createSlidingWindowLimiter({ windowMs, maxRequests, keyFn, buildErrorMessage }) {
+  const buckets = new Map();
+
+  function sweepExpired(now) {
+    for (const [k, timestamps] of buckets.entries()) {
+      const recent = timestamps.filter(ts => now - ts < windowMs);
+      if (recent.length === 0) buckets.delete(k);
+      else buckets.set(k, recent);
+    }
+  }
+
+  return function slidingWindowMiddleware(req, res, next) {
+    const now = Date.now();
+    if (buckets.size > 1500) {
+      sweepExpired(now);
+    }
+
+    const key = keyFn(req);
+    const prev = buckets.get(key) || [];
+    const active = prev.filter(ts => now - ts < windowMs);
+
+    if (active.length >= maxRequests) {
+      const oldestActive = active[0] || now;
+      const retryAfterMs = Math.max(1000, windowMs - (now - oldestActive));
+      const retryAfterSeconds = Math.ceil(retryAfterMs / 1000);
+      buckets.set(key, active);
+      res.set('Retry-After', String(retryAfterSeconds));
+      return res.status(429).json({
+        error: buildErrorMessage(retryAfterSeconds),
+        retryAfterSeconds
+      });
+    }
+
+    active.push(now);
+    buckets.set(key, active);
+    return next();
+  };
+}
+
+const registerRateLimiter = createSlidingWindowLimiter({
+  windowMs: REGISTER_WINDOW_MS,
+  maxRequests: REGISTER_MAX_ACCOUNTS,
+  keyFn: (req) => `reg:${extractClientIp(req)}`,
+  buildErrorMessage: (secs) => {
+    const mins = Math.ceil(secs / 60);
+    return `Too many registrations from this IP (max 5 accounts per hour). Please try again in ${mins} minute(s) (${secs}s).`;
+  }
+});
+
+const loginRateLimiter = createSlidingWindowLimiter({
+  windowMs: LOGIN_WINDOW_MS,
+  maxRequests: LOGIN_MAX_ATTEMPTS,
+  keyFn: (req) => {
+    const ip = extractClientIp(req);
+    const email = String(req.body?.email || '_').trim().toLowerCase() || '_';
+    return `login:${ip}|${email}`;
+  },
+  buildErrorMessage: (secs) => {
+    const mins = Math.ceil(secs / 60);
+    return `Too many login attempts. Please wait ${mins} minute(s) (${secs}s) before trying again.`;
+  }
+});
 
 /**
  * POST /api/auth/register
  * Student self-registration with valid Gmail / Email & Password
  */
-router.post('/register', async (req, res) => {
+router.post('/register', registerRateLimiter, async (req, res) => {
   try {
     const { name, email, password, batch } = req.body;
     const cleanBatch = String(batch || '').trim().slice(0, 40);
@@ -28,13 +107,13 @@ router.post('/register', async (req, res) => {
       return res.status(400).json({ error: 'Please provide a valid, real email address (e.g. yourname@gmail.com)' });
     }
 
-    if (!password || password.length < 6) {
+    if (typeof password !== 'string' || password.length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters long' });
     }
 
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
-    const cleanPassword = typeof password === 'string' ? password.trim() : '';
+    const cleanPassword = password.trim();
 
     if (!cleanPassword || cleanPassword.length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters long' });
@@ -91,7 +170,7 @@ router.post('/register', async (req, res) => {
  * POST /api/auth/login
  * Authenticates user, captures device details, terminates existing sessions
  */
-router.post('/login', parseDevice, async (req, res) => {
+router.post('/login', loginRateLimiter, parseDevice, async (req, res) => {
   try {
     const { email, password, screenSize } = req.body;
 

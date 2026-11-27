@@ -5,7 +5,19 @@
  * - Authenticated Fetch Interceptor with Automatic Session Validation
  * - Client Heartbeat Poller for Real-time Device Lockouts
  */
+function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+window.escapeHtml = escapeHtml;
+
 window.App = {
+  escapeHtml,
   token: (localStorage.getItem('cbt_token') || '').replace(/[\r\n]/g, '').trim() || null,
   user: (() => {
     try { return JSON.parse(localStorage.getItem('cbt_user') || 'null'); } catch (e) { return null; }
@@ -220,7 +232,7 @@ window.App = {
     const icon = type === 'error' ? 'fa-circle-exclamation' : type === 'success' ? 'fa-circle-check' : 'fa-circle-info';
 
     el.className = `${bg} text-white px-4 py-3 rounded-xl shadow-xl text-xs font-semibold flex items-center gap-2.5 pointer-events-auto transform transition-all duration-300 translate-y-2 opacity-0`;
-    el.innerHTML = `<i class="fa-solid ${icon}"></i><span>${message}</span>`;
+    el.innerHTML = `<i class="fa-solid ${icon}"></i><span>${escapeHtml(message)}</span>`;
     container.appendChild(el);
 
     requestAnimationFrame(() => {

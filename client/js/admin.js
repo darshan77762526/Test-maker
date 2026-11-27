@@ -136,6 +136,7 @@ window.AdminModule = {
         const durationMinutes = document.getElementById('edit-test-duration').value.trim();
         const isActive = document.getElementById('edit-test-active').value === '1';
         const allowRetake = document.getElementById('edit-test-retake').checked;
+        const practiceMode = Boolean(document.getElementById('edit-test-practice-mode')?.checked);
         const tabSwitchLimit = Number(document.getElementById('edit-test-tab-limit')?.value || 0);
         const markingScheme = this.readMarkingScheme('edit-test');
         const targetBatches = (document.getElementById('edit-test-batches')?.value || '')
@@ -164,6 +165,7 @@ window.AdminModule = {
               durationMinutes,
               isActive,
               allowRetake,
+              practiceMode,
               markingScheme,
               targetBatches,
               targetEmails,
@@ -243,7 +245,7 @@ window.AdminModule = {
       this.selectedUploadFile = file || null;
       if (file && fileNameDisplay) {
         const mb = (file.size / 1024 / 1024).toFixed(2);
-        fileNameDisplay.innerHTML = `<span class="text-sky-700 font-bold">${file.name}</span> (${mb} MB)`;
+        fileNameDisplay.innerHTML = `<span class="text-sky-700 font-bold">${escapeHtml(file.name)}</span> (${mb} MB)`;
       } else if (fileNameDisplay) {
         fileNameDisplay.innerText = 'Click or drag & drop CBT HTML here';
       }
@@ -334,6 +336,7 @@ window.AdminModule = {
           const hideResultsStudent = hideResultsRadio ? hideResultsRadio.value : '0';
           const allowRetakeRadio = document.querySelector('input[name="allowRetake"]:checked');
           const allowRetake = allowRetakeRadio ? allowRetakeRadio.value : '1';
+          const practiceMode = document.getElementById('upload-practice-mode')?.checked ? '1' : '0';
           const markingScheme = this.readMarkingScheme('upload');
           const targetBatches = this.readUploadBatches();
           const targetEmails = (document.getElementById('upload-target-emails')?.value || '')
@@ -357,6 +360,7 @@ window.AdminModule = {
             durationMinutes: durationRaw,
             hideResultsStudent,
             allowRetake,
+            practiceMode,
             markingScheme,
             targetBatches,
             targetEmails,
@@ -519,7 +523,7 @@ window.AdminModule = {
 
       if (data.broadcast && data.broadcast.active) {
         if (statusText) {
-          statusText.innerHTML = `<span class="text-red-600 font-bold">● Active (${data.broadcast.level || 'urgent'}):</span> "${data.broadcast.message}" <span class="text-[10px] text-slate-400 font-normal">(${new Date(data.broadcast.updatedAt).toLocaleTimeString()})</span>`;
+          statusText.innerHTML = `<span class="text-red-600 font-bold">● Active (${escapeHtml(data.broadcast.level || 'urgent')}):</span> &ldquo;${escapeHtml(data.broadcast.message)}&rdquo; <span class="text-[10px] text-slate-400 font-normal">(${escapeHtml(new Date(data.broadcast.updatedAt).toLocaleTimeString())})</span>`;
         }
         if (clearBtn) clearBtn.classList.remove('hidden');
       } else {
@@ -590,35 +594,35 @@ window.AdminModule = {
         if (s.liveStatus === 'Active') {
           statusBadge = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"><span class="pulse-indicator"></span>Active</span>`;
         } else if (s.liveStatus === 'Idle') {
-          statusBadge = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200"><span class="pulse-idle"></span>Idle (${s.secSincePing}s)</span>`;
+          statusBadge = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200"><span class="pulse-idle"></span>Idle (${escapeHtml(s.secSincePing)}s)</span>`;
         } else {
           statusBadge = `<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-500 border border-slate-200"><span class="pulse-off"></span>Terminated</span>`;
         }
 
         const actionBtn = s.isActive ? `
-          <button onclick="AdminModule.terminateSession(${s.id})" class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded transition">
+          <button data-session-id="${escapeHtml(s.id)}" onclick="AdminModule.terminateSession(this.getAttribute('data-session-id'))" class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded transition">
             Terminate
           </button>
-        ` : `<span class="text-slate-400 text-[11px] italic">${s.terminatedReason || 'Closed'}</span>`;
+        ` : `<span class="text-slate-400 text-[11px] italic">${escapeHtml(s.terminatedReason || 'Closed')}</span>`;
 
         return `
           <tr class="hover:bg-slate-50 transition">
             <td class="py-3 px-4">
-              <div class="font-bold text-slate-900">${s.studentName}</div>
-              <div class="text-[11px] text-slate-500">${s.studentEmail}</div>
+              <div class="font-bold text-slate-900">${escapeHtml(s.studentName)}</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(s.studentEmail)}</div>
             </td>
             <td class="py-3 px-4">${statusBadge}</td>
-            <td class="py-3 px-4 font-medium text-slate-700"><i class="fa-brands fa-windows mr-1 text-slate-400"></i>${s.deviceOs}</td>
-            <td class="py-3 px-4 font-medium text-slate-700">${s.deviceBrowser}</td>
-            <td class="py-3 px-4 font-mono text-slate-600">${s.screenSize}</td>
-            <td class="py-3 px-4 font-mono text-slate-600">${s.ipAddress}</td>
-            <td class="py-3 px-4 text-slate-500">${new Date(s.loginAt).toLocaleTimeString()}</td>
+            <td class="py-3 px-4 font-medium text-slate-700"><i class="fa-brands fa-windows mr-1 text-slate-400"></i>${escapeHtml(s.deviceOs)}</td>
+            <td class="py-3 px-4 font-medium text-slate-700">${escapeHtml(s.deviceBrowser)}</td>
+            <td class="py-3 px-4 font-mono text-slate-600">${escapeHtml(s.screenSize)}</td>
+            <td class="py-3 px-4 font-mono text-slate-600">${escapeHtml(s.ipAddress)}</td>
+            <td class="py-3 px-4 text-slate-500">${escapeHtml(new Date(s.loginAt).toLocaleTimeString())}</td>
             <td class="py-3 px-4 text-right">${actionBtn}</td>
           </tr>
         `;
       }).join('');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="8" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="text-center py-6 text-red-500">${escapeHtml(err.message)}</td></tr>`;
     }
   },
 
@@ -666,22 +670,22 @@ window.AdminModule = {
         return `
           <tr class="hover:bg-slate-50 transition">
             <td class="py-3 px-4">
-              <div class="font-bold text-slate-900">${r.studentName}</div>
-              <div class="text-[11px] text-slate-500">${r.studentEmail}</div>
+              <div class="font-bold text-slate-900">${escapeHtml(r.studentName)}</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(r.studentEmail)}</div>
             </td>
-            <td class="py-3 px-4 font-semibold text-slate-800">${r.testTitle}</td>
+            <td class="py-3 px-4 font-semibold text-slate-800">${escapeHtml(r.testTitle)}</td>
             <td class="py-3 px-4 text-center font-extrabold text-sm ${r.totalScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">
-              ${r.totalScore} <span class="text-slate-400 font-normal text-[11px]">/ ${r.maxMarks}</span>
+              ${escapeHtml(r.totalScore)} <span class="text-slate-400 font-normal text-[11px]">/ ${escapeHtml(r.maxMarks)}</span>
             </td>
-            <td class="py-3 px-4 text-center font-bold text-slate-700">${r.accuracy}%</td>
+            <td class="py-3 px-4 text-center font-bold text-slate-700">${escapeHtml(r.accuracy)}%</td>
             <td class="py-3 px-4 text-center text-slate-600 font-mono">${timeMins}m</td>
             <td class="py-3 px-4 text-slate-600 text-[11px]">
-              <div>${r.deviceOs} • ${r.deviceBrowser}</div>
-              <div class="font-mono text-slate-400 text-[10px]">${r.deviceIp}</div>
+              <div>${escapeHtml(r.deviceOs)} • ${escapeHtml(r.deviceBrowser)}</div>
+              <div class="font-mono text-slate-400 text-[10px]">${escapeHtml(r.deviceIp)}</div>
             </td>
-            <td class="py-3 px-4 text-slate-500">${new Date(r.submittedAt).toLocaleDateString()} ${new Date(r.submittedAt).toLocaleTimeString()}</td>
+            <td class="py-3 px-4 text-slate-500">${escapeHtml(new Date(r.submittedAt).toLocaleDateString())} ${escapeHtml(new Date(r.submittedAt).toLocaleTimeString())}</td>
             <td class="py-3 px-4 text-right">
-              <button onclick="AdminModule.openDetailModal(${r.id})" class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
+              <button data-sub-id="${escapeHtml(r.id)}" onclick="AdminModule.openDetailModal(this.getAttribute('data-sub-id'))" class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
                 View Audit
               </button>
             </td>
@@ -689,7 +693,7 @@ window.AdminModule = {
         `;
       }).join('');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="8" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="text-center py-6 text-red-500">${escapeHtml(err.message)}</td></tr>`;
     }
   },
 
@@ -736,7 +740,7 @@ window.AdminModule = {
         answersList.innerHTML = answersEntries.map(([qNum, ans]) => {
           let badge = '';
           if (ans.status === 'answered' || (ans.response !== null && ans.response !== '')) {
-            badge = `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Answered: ${ans.response}</span>`;
+            badge = `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold text-[10px]">Answered: ${escapeHtml(ans.response)}</span>`;
           } else if (ans.status === 'marked') {
             badge = `<span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-bold text-[10px]">Marked</span>`;
           } else {
@@ -745,9 +749,9 @@ window.AdminModule = {
 
           return `
             <div class="px-4 py-2 flex items-center justify-between hover:bg-slate-50">
-              <span class="font-bold text-slate-800">Question ${qNum}</span>
+              <span class="font-bold text-slate-800">Question ${escapeHtml(qNum)}</span>
               <div class="flex items-center gap-3">
-                <span class="text-slate-400 text-[11px]">${ans.timeSec || 0}s spent</span>
+                <span class="text-slate-400 text-[11px]">${escapeHtml(ans.timeSec || 0)}s spent</span>
                 ${badge}
               </div>
             </div>
@@ -758,7 +762,9 @@ window.AdminModule = {
       // Render Proctoring Photos Gallery (Feature 2)
       const proctorGallery = document.getElementById('modal-proctor-gallery');
       const proctorCount = document.getElementById('modal-proctor-count');
-      const photos = sub.proctoringPhotos || [];
+      const photos = (sub.proctoringPhotos || []).filter(p =>
+        p && typeof p.photo === 'string' && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(p.photo.trim())
+      );
 
       if (proctorCount) proctorCount.innerText = `${photos.length} frames captured`;
       if (proctorGallery) {
@@ -767,10 +773,10 @@ window.AdminModule = {
         } else {
           proctorGallery.innerHTML = photos.map(p => `
             <div class="border border-slate-200 rounded-lg overflow-hidden bg-white shadow-sm flex flex-col">
-              <img src="${p.photo}" alt="Proctor Frame" class="w-full h-24 object-cover cursor-pointer hover:opacity-90" onclick="window.open('${p.photo}', '_blank')" />
+              <img src="${escapeHtml(p.photo.trim())}" alt="Proctor Frame" class="w-full h-24 object-cover cursor-pointer hover:opacity-90" onclick="window.open(this.src, '_blank', 'noopener')" />
               <div class="p-1.5 bg-slate-50 text-[10px] space-y-0.5">
-                <div class="font-bold text-slate-700 capitalize">${(p.trigger || 'snapshot').replace('_', ' ')}</div>
-                <div class="text-slate-400 font-mono">${new Date(p.timestamp).toLocaleTimeString()}</div>
+                <div class="font-bold text-slate-700 capitalize">${escapeHtml(String(p.trigger || 'snapshot').replace(/_/g, ' '))}</div>
+                <div class="text-slate-400 font-mono">${escapeHtml(new Date(p.timestamp).toLocaleTimeString())}</div>
               </div>
             </div>
           `).join('');
@@ -810,51 +816,54 @@ window.AdminModule = {
         const retakeChip = t.allowRetake === false
           ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px]">1 Attempt</span>`
           : `<span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[10px]">Retake On</span>`;
+        const practiceChip = t.practiceMode
+          ? `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]">Practice Mode</span>`
+          : '';
         const batchChip = (t.targetBatches && t.targetBatches.length > 0)
-          ? `<span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-bold text-[10px]">${t.targetBatches.join(', ')}</span>`
+          ? `<span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-bold text-[10px]">${escapeHtml(t.targetBatches.join(', '))}</span>`
           : `<span class="px-2 py-0.5 rounded bg-slate-50 text-slate-500 border border-slate-200 text-[10px]">All Batches</span>`;
         const emailChip = (t.targetEmails && t.targetEmails.length > 0)
-          ? `<span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">Private: ${t.targetEmails.join(', ')}</span>`
+          ? `<span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">Private: ${escapeHtml(t.targetEmails.join(', '))}</span>`
           : '';
 
         let windowBadge = '<span class="text-slate-400">Anytime</span>';
         if (t.windowStart || t.windowEnd) {
-          const s = t.windowStart ? new Date(t.windowStart).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Open';
-          const e = t.windowEnd ? new Date(t.windowEnd).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'No deadline';
+          const s = t.windowStart ? escapeHtml(new Date(t.windowStart).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })) : 'Open';
+          const e = t.windowEnd ? escapeHtml(new Date(t.windowEnd).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })) : 'No deadline';
           windowBadge = `<span class="font-mono text-[10px] text-sky-700 bg-sky-50 px-2 py-0.5 rounded border border-sky-200">${s} → ${e}</span>`;
         }
 
         return `
           <tr class="hover:bg-slate-50 transition">
             <td class="py-3 px-4 font-mono font-bold text-slate-700">
-              <div>${t.testCode}</div>
+              <div>${escapeHtml(t.testCode)}</div>
               <div class="mt-1">${statusChip}</div>
             </td>
             <td class="py-3 px-4">
-              <div class="font-bold text-slate-900">${t.title}</div>
-              <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-1.5 items-center">${windowBadge} ${batchChip} ${emailChip}</div>
+              <div class="font-bold text-slate-900">${escapeHtml(t.title)}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-1.5 items-center">${windowBadge} ${batchChip} ${emailChip} ${practiceChip}</div>
             </td>
-            <td class="py-3 px-4 text-center font-medium">${t.totalQuestions} Qs</td>
-            <td class="py-3 px-4 text-center font-medium">${t.durationMinutes}m</td>
+            <td class="py-3 px-4 text-center font-medium">${escapeHtml(t.totalQuestions)} Qs</td>
+            <td class="py-3 px-4 text-center font-medium">${escapeHtml(t.durationMinutes)}m</td>
             <td class="py-3 px-4 text-center">
-              <div class="font-bold text-slate-800">${t.totalAttempts}</div>
-              <div class="text-[10px] text-slate-400">Avg: ${t.avgScore || 0}</div>
+              <div class="font-bold text-slate-800">${escapeHtml(t.totalAttempts)}</div>
+              <div class="text-[10px] text-slate-400">Avg: ${escapeHtml(t.avgScore || 0)}</div>
             </td>
             <td class="py-3 px-4 text-center space-y-1">${retakeChip}</td>
             <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
-              <button onclick="AdminModule.openLeaderboardModal('${t.id}')" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition">
+              <button data-test-id="${escapeHtml(t.id)}" onclick="AdminModule.openLeaderboardModal(this.getAttribute('data-test-id'))" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition">
                 Leaderboard
               </button>
-              <button onclick="AdminModule.openKeyOverrideModal('${t.id}')" class="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-[11px] rounded transition">
+              <button data-test-id="${escapeHtml(t.id)}" onclick="AdminModule.openKeyOverrideModal(this.getAttribute('data-test-id'))" class="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-[11px] rounded transition">
                 Key / Bonus
               </button>
-              <button onclick="AdminModule.openEditTestModal('${t.id}')" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] rounded transition">
+              <button data-test-id="${escapeHtml(t.id)}" onclick="AdminModule.openEditTestModal(this.getAttribute('data-test-id'))" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] rounded transition">
                 Edit
               </button>
-              <button onclick="App.launchTestWindow('${t.id}', false)" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
+              <button data-test-id="${escapeHtml(t.id)}" onclick="App.launchTestWindow(this.getAttribute('data-test-id'), false)" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
                 Preview
               </button>
-              <button onclick="AdminModule.deleteTest('${t.id}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded transition">
+              <button data-test-id="${escapeHtml(t.id)}" onclick="AdminModule.deleteTest(this.getAttribute('data-test-id'))" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded transition">
                 Delete
               </button>
             </td>
@@ -862,7 +871,7 @@ window.AdminModule = {
         `;
       }).join('');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-red-500">${escapeHtml(err.message)}</td></tr>`;
     }
   },
 
@@ -881,6 +890,8 @@ window.AdminModule = {
     document.getElementById('edit-test-duration').value = test.durationMinutes || 180;
     document.getElementById('edit-test-active').value = test.isActive === false ? '0' : '1';
     document.getElementById('edit-test-retake').checked = test.allowRetake !== false;
+    const practiceChk = document.getElementById('edit-test-practice-mode');
+    if (practiceChk) practiceChk.checked = Boolean(test.practiceMode);
     document.getElementById('edit-test-wstart').value = toLocalInput(test.windowStart);
     document.getElementById('edit-test-wend').value = toLocalInput(test.windowEnd);
     document.getElementById('edit-test-batches').value = (test.targetBatches || []).join(', ');
@@ -927,15 +938,15 @@ window.AdminModule = {
         const action = ov ? ov.action : 'default';
         const val = ov && ov.answer ? ov.answer : '';
         return `
-          <div class="p-3 flex flex-wrap items-center justify-between gap-3 keyov-row" data-qnum="${q.num}">
+          <div class="p-3 flex flex-wrap items-center justify-between gap-3 keyov-row" data-qnum="${escapeHtml(q.num)}">
             <div class="flex-1 min-w-[240px]">
               <div class="flex items-center gap-2">
-                <span class="font-extrabold text-slate-900">Q.${q.num}</span>
-                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-semibold text-[10px]">${q.subject}</span>
-                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${q.type}</span>
-                <span class="font-mono text-[11px] text-emerald-700">Base Key: <strong>${q.officialAnswer || '--'}</strong></span>
+                <span class="font-extrabold text-slate-900">Q.${escapeHtml(q.num)}</span>
+                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-semibold text-[10px]">${escapeHtml(q.subject)}</span>
+                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${escapeHtml(q.type)}</span>
+                <span class="font-mono text-[11px] text-emerald-700">Base Key: <strong>${escapeHtml(q.officialAnswer || '--')}</strong></span>
               </div>
-              <div class="text-[11px] text-slate-500 mt-1 line-clamp-1">${q.text || '(Image / Diagram question)'}</div>
+              <div class="text-[11px] text-slate-500 mt-1 line-clamp-1">${escapeHtml(q.text || '(Image / Diagram question)')}</div>
             </div>
             <div class="flex items-center gap-2">
               <select class="keyov-action px-2 py-1 border border-slate-300 rounded bg-white font-semibold">
@@ -943,13 +954,13 @@ window.AdminModule = {
                 <option value="override" ${action === 'override' ? 'selected' : ''}>Override Key</option>
                 <option value="bonus" ${action === 'bonus' ? 'selected' : ''}>Drop / Full Bonus</option>
               </select>
-              <input type="text" placeholder="New Key" value="${val}" class="keyov-val w-24 px-2 py-1 border border-slate-300 rounded font-mono bg-white" />
+              <input type="text" placeholder="New Key" value="${escapeHtml(val)}" class="keyov-val w-24 px-2 py-1 border border-slate-300 rounded font-mono bg-white" />
             </div>
           </div>
         `;
       }).join('');
     } catch (err) {
-      listEl.innerHTML = `<div class="p-6 text-center text-red-500">${err.message}</div>`;
+      listEl.innerHTML = `<div class="p-6 text-center text-red-500">${escapeHtml(err.message)}</div>`;
     }
   },
 
@@ -1015,26 +1026,26 @@ window.AdminModule = {
       }
       tbody.innerHTML = list.map(r => `
         <tr class="hover:bg-slate-50">
-          <td class="py-2.5 px-3 font-extrabold text-slate-800">#${r.rank}</td>
+          <td class="py-2.5 px-3 font-extrabold text-slate-800">#${escapeHtml(r.rank)}</td>
           <td class="py-2.5 px-3">
-            <div class="font-bold text-slate-900">${r.studentName}</div>
-            <div class="text-[10px] text-slate-500">${r.studentEmail}</div>
+            <div class="font-bold text-slate-900">${escapeHtml(r.studentName)}</div>
+            <div class="text-[10px] text-slate-500">${escapeHtml(r.studentEmail)}</div>
           </td>
-          <td class="py-2.5 px-3 text-center font-extrabold ${r.totalScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">${r.totalScore} / ${r.maxMarks}</td>
-          <td class="py-2.5 px-3 text-center font-bold">${r.accuracy}%</td>
+          <td class="py-2.5 px-3 text-center font-extrabold ${r.totalScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">${escapeHtml(r.totalScore)} / ${escapeHtml(r.maxMarks)}</td>
+          <td class="py-2.5 px-3 text-center font-bold">${escapeHtml(r.accuracy)}%</td>
           <td class="py-2.5 px-3 text-center font-mono">${Math.round((r.timeTakenSec || 0) / 60)}m</td>
-          <td class="py-2.5 px-3 text-center font-bold ${r.tabSwitches > 0 ? 'text-red-600' : 'text-emerald-600'}">${r.tabSwitches || 0}</td>
+          <td class="py-2.5 px-3 text-center font-bold ${r.tabSwitches > 0 ? 'text-red-600' : 'text-emerald-600'}">${escapeHtml(r.tabSwitches || 0)}</td>
         </tr>
       `).join('');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-red-500">${escapeHtml(err.message)}</td></tr>`;
     }
   },
 
   async loadStudents() {
     const tbody = document.getElementById('table-students-body');
     if (!tbody) return;
-    tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-slate-400"><i class="fa-solid fa-spinner fa-spin"></i> Loading candidate roster...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center py-8 text-slate-400"><i class="fa-solid fa-spinner fa-spin"></i> Loading candidate roster...</td></tr>`;
     try {
       const res = await fetch('/api/admin/students', {
         headers: { 'Authorization': 'Bearer ' + App.token }
@@ -1044,7 +1055,7 @@ window.AdminModule = {
       this.studentsCache = data.students || [];
       this.renderStudents(document.getElementById('admin-student-search')?.value || '');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-red-500">${escapeHtml(err.message)}</td></tr>`;
     }
   },
 
@@ -1065,23 +1076,23 @@ window.AdminModule = {
         ? `<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold text-[10px]">Disabled</span>`
         : `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">Active</span>`;
       const batchBadge = s.batch
-        ? `<span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-bold text-[10px]">${s.batch}</span>`
+        ? `<span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-bold text-[10px]">${escapeHtml(s.batch)}</span>`
         : `<span class="text-slate-400 text-[10px]">General</span>`;
       return `
         <tr class="hover:bg-slate-50">
           <td class="py-3 px-4">
-            <div class="font-bold text-slate-900">${s.name}</div>
-            <div class="text-[11px] text-slate-500">${s.email}</div>
+            <div class="font-bold text-slate-900">${escapeHtml(s.name)}</div>
+            <div class="text-[11px] text-slate-500">${escapeHtml(s.email)}</div>
           </td>
           <td class="py-3 px-4 text-center">${batchBadge}</td>
-          <td class="py-3 px-4 text-center font-bold text-slate-700">${s.attemptsCount || 0}</td>
+          <td class="py-3 px-4 text-center font-bold text-slate-700">${escapeHtml(s.attemptsCount || 0)}</td>
           <td class="py-3 px-4 text-center">${badge}</td>
-          <td class="py-3 px-4 text-slate-500 text-[11px]">${s.createdAt ? new Date(s.createdAt).toLocaleDateString() : '--'}</td>
+          <td class="py-3 px-4 text-slate-500 text-[11px]">${s.createdAt ? escapeHtml(new Date(s.createdAt).toLocaleDateString()) : '--'}</td>
           <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
-            <button onclick="AdminModule.setStudentBatch('${encEmail}', '${(s.batch || '').replace(/'/g, '')}')" class="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold text-[11px] rounded">Batch</button>
-            <button onclick="AdminModule.resetStudentPassword('${encEmail}')" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Reset Pass</button>
-            <button onclick="AdminModule.toggleStudentStatus('${encEmail}', ${!s.disabled})" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">${s.disabled ? 'Enable' : 'Disable'}</button>
-            <button onclick="AdminModule.deleteStudent('${encEmail}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
+            <button data-email="${escapeHtml(encEmail)}" data-batch="${escapeHtml(s.batch || '')}" onclick="AdminModule.setStudentBatch(this.getAttribute('data-email'), this.getAttribute('data-batch'))" class="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold text-[11px] rounded">Batch</button>
+            <button data-email="${escapeHtml(encEmail)}" onclick="AdminModule.resetStudentPassword(this.getAttribute('data-email'))" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Reset Pass</button>
+            <button data-email="${escapeHtml(encEmail)}" onclick="AdminModule.toggleStudentStatus(this.getAttribute('data-email'), ${!s.disabled})" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">${s.disabled ? 'Enable' : 'Disable'}</button>
+            <button data-email="${escapeHtml(encEmail)}" onclick="AdminModule.deleteStudent(this.getAttribute('data-email'))" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
           </td>
         </tr>
       `;
@@ -1192,36 +1203,38 @@ window.AdminModule = {
         return `
           <tr class="hover:bg-slate-50 align-top">
             <td class="py-3 px-4">
-              <div class="font-bold text-slate-900">${r.user_name || 'Candidate'}</div>
-              <div class="text-[11px] text-slate-500">${r.user_email}</div>
-              <div class="text-[10px] text-slate-400 mt-0.5">${new Date(r.created_at).toLocaleDateString()} ${new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+              <div class="font-bold text-slate-900">${escapeHtml(r.user_name || 'Candidate')}</div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(r.user_email)}</div>
+              <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(new Date(r.created_at).toLocaleDateString())} ${escapeHtml(new Date(r.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</div>
             </td>
             <td class="py-3 px-4">
-              <div class="font-mono font-bold text-slate-800 text-[11px]">${r.file_name}</div>
-              ${sizeMb ? `<div class="text-[10px] text-slate-400">${sizeMb}</div>` : ''}
-              ${r.preferred_title ? `<div class="text-[10px] text-sky-700 font-semibold mt-0.5">Title: ${r.preferred_title}</div>` : ''}
-              ${r.preferred_duration ? `<div class="text-[10px] text-slate-500">Dur: ${r.preferred_duration}m</div>` : ''}
+              <div class="font-mono font-bold text-slate-800 text-[11px]">${escapeHtml(r.file_name)}</div>
+              ${sizeMb ? `<div class="text-[10px] text-slate-400">${escapeHtml(sizeMb)}</div>` : ''}
+              ${r.preferred_title ? `<div class="text-[10px] text-sky-700 font-semibold mt-0.5">Title: ${escapeHtml(r.preferred_title)}</div>` : ''}
+              ${r.preferred_duration ? `<div class="text-[10px] text-slate-500">Dur: ${escapeHtml(r.preferred_duration)}m</div>` : ''}
             </td>
             <td class="py-3 px-4 max-w-xs">
-              <div class="text-[11px] text-slate-700 whitespace-pre-wrap">${r.note}</div>
-              ${r.published_test_code ? `<div class="text-[10px] text-emerald-700 font-bold mt-1">Assigned Test: ${r.published_test_code}</div>` : ''}
+              <div class="text-[11px] text-slate-700 whitespace-pre-wrap">${escapeHtml(r.note)}</div>
+              ${r.published_test_code ? `<div class="text-[10px] text-emerald-700 font-bold mt-1">Assigned Test: ${escapeHtml(r.published_test_code)}</div>` : ''}
             </td>
             <td class="py-3 px-4 text-center">${pill}</td>
             <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
-              <button onclick="AdminModule.downloadRequestPdf('${r.id}', '${(r.file_name || 'request.pdf').replace(/'/g, '')}')" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Download PDF</button>
-              <button onclick="AdminModule.fulfillRequest('${r.id}')" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded">Publish for Student</button>
-              <button onclick="AdminModule.declineRequest('${r.id}')" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">Decline</button>
-              <button onclick="AdminModule.deleteRequest('${r.id}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
+              <button data-req-id="${escapeHtml(r.id)}" onclick="AdminModule.downloadRequestPdf(this.getAttribute('data-req-id'))" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Download PDF</button>
+              <button data-req-id="${escapeHtml(r.id)}" onclick="AdminModule.fulfillRequest(this.getAttribute('data-req-id'))" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded">Publish for Student</button>
+              <button data-req-id="${escapeHtml(r.id)}" onclick="AdminModule.declineRequest(this.getAttribute('data-req-id'))" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">Decline</button>
+              <button data-req-id="${escapeHtml(r.id)}" onclick="AdminModule.deleteRequest(this.getAttribute('data-req-id'))" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
             </td>
           </tr>
         `;
       }).join('');
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-6 text-red-500">${escapeHtml(err.message)}</td></tr>`;
     }
   },
 
-  async downloadRequestPdf(reqId, fileName) {
+  async downloadRequestPdf(reqId, fileName = null) {
+    const matched = (this.requestsCache || []).find(x => String(x.id) === String(reqId));
+    const dlName = fileName || (matched && matched.file_name) || 'request.pdf';
     try {
       const res = await fetch(`/api/admin/requests/${encodeURIComponent(reqId)}/pdf`, {
         headers: { 'Authorization': 'Bearer ' + App.token }
@@ -1234,7 +1247,7 @@ window.AdminModule = {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = fileName || 'request.pdf';
+      a.download = dlName;
       document.body.appendChild(a);
       a.click();
       a.remove();
