@@ -31,7 +31,6 @@ window.StudentModule = {
   bindButtons() {
     document.getElementById('btn-refresh-tests')?.addEventListener('click', () => this.loadCatalog());
     document.getElementById('btn-refresh-history')?.addEventListener('click', () => this.loadAttempts());
-    document.getElementById('btn-student-system-check')?.addEventListener('click', () => this.runSystemCheck());
 
     // Refresh test status & attempt history immediately when returning from the exam tab
     document.addEventListener('visibilitychange', () => {
@@ -42,25 +41,6 @@ window.StudentModule = {
     });
   },
 
-  async runSystemCheck() {
-    const statusEl = document.getElementById('student-device-info');
-    let camStatus = 'Camera Unavailable';
-    try {
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-        s.getTracks().forEach(t => t.stop());
-        camStatus = 'Camera Ready';
-      }
-    } catch (e) {
-      camStatus = 'Camera Denied/Blocked';
-    }
-    const fsOk = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
-    if (statusEl) {
-      statusEl.innerText = `Resolution: ${window.screen.width}x${window.screen.height} • ${camStatus}`;
-    }
-    App.toast(`System Check: ${camStatus} • Fullscreen ${fsOk ? 'Supported' : 'Limited'}`, camStatus === 'Camera Ready' ? 'success' : 'info');
-  },
-
   async loadDashboard() {
     if (!App.token) return;
 
@@ -68,11 +48,6 @@ window.StudentModule = {
     const welcomeEl = document.getElementById('student-welcome-name');
     if (welcomeEl && App.user) {
       welcomeEl.innerText = `Welcome, ${App.user.name}`;
-    }
-
-    const deviceEl = document.getElementById('student-device-info');
-    if (deviceEl) {
-      deviceEl.innerText = `Resolution: ${window.screen.width}x${window.screen.height} • Browser Verified`;
     }
 
     this.checkBroadcast();
