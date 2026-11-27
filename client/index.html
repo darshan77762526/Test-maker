@@ -8,6 +8,8 @@
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- FontAwesome Icons -->
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+  <!-- Chart.js 4.4.1 CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <!-- Custom CSS -->
   <link rel="stylesheet" href="/css/style.css" />
 </head>
@@ -196,6 +198,9 @@
         <button class="student-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="student-tab-history">
           <i class="fa-solid fa-clock-rotate-left mr-1.5"></i> My Attempt History &amp; Detailed Analysis
         </button>
+        <button class="student-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="student-tab-progress">
+          <i class="fa-solid fa-chart-line mr-1.5 text-emerald-600"></i> My Progress
+        </button>
         <button class="student-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="student-tab-bookmarks">
           <i class="fa-solid fa-bookmark mr-1.5 text-amber-500"></i> Mistake Notebook
         </button>
@@ -251,6 +256,71 @@
         </div>
       </div>
 
+      <!-- TAB 2.5: MY PROGRESS ANALYTICS -->
+      <div id="student-tab-progress" class="student-tab-content hidden space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="font-bold text-base text-slate-900">Cross-Test Progress &amp; Performance Trends</h3>
+            <p class="text-xs text-slate-500">Your longitudinal score %, accuracy progression, subject mastery, and error-reason breakdown</p>
+          </div>
+          <button id="btn-refresh-progress" class="text-xs bg-white border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg font-semibold text-slate-700 shadow-sm flex items-center gap-1.5">
+            <i class="fa-solid fa-arrows-rotate"></i>
+            <span>Refresh Analytics</span>
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+          <div class="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Tests Completed</div>
+            <div id="prog-kpi-tests" class="text-xl font-extrabold text-slate-900 mt-1">0</div>
+          </div>
+          <div class="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-sky-700">Avg Score %</div>
+            <div id="prog-kpi-score" class="text-xl font-extrabold text-sky-700 mt-1">0%</div>
+          </div>
+          <div class="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Avg Accuracy</div>
+            <div id="prog-kpi-acc" class="text-xl font-extrabold text-emerald-700 mt-1">0%</div>
+          </div>
+          <div class="bg-white border border-slate-200 rounded-xl p-3.5 shadow-xs">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-amber-700">Mistake Notebook</div>
+            <div id="prog-kpi-bookmarks" class="text-xl font-extrabold text-amber-700 mt-1">0</div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2 lg:col-span-2">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-slate-700">Score % &amp; Accuracy % Trend Across Tests</h4>
+              <span id="prog-trend-empty" class="hidden text-[11px] text-slate-400">Complete tests to view trend line</span>
+            </div>
+            <div class="h-64 relative">
+              <canvas id="chart-progress-trend"></canvas>
+            </div>
+          </div>
+
+          <div class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-slate-700">Subject-Wise Accuracy &amp; Average Score %</h4>
+              <span id="prog-subject-empty" class="hidden text-[11px] text-slate-400">No subject stats yet</span>
+            </div>
+            <div class="h-64 relative">
+              <canvas id="chart-subject-bars"></canvas>
+            </div>
+          </div>
+
+          <div class="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-2">
+            <div class="flex items-center justify-between">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-slate-700">Mistake Notebook Error Reasons</h4>
+              <span id="prog-error-empty" class="hidden text-[11px] text-slate-400">Tag error reasons to populate</span>
+            </div>
+            <div class="h-64 relative">
+              <canvas id="chart-error-doughnut"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- TAB 3: MISTAKE NOTEBOOK & BOOKMARKS -->
       <div id="student-tab-bookmarks" class="student-tab-content hidden space-y-4">
         <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -267,11 +337,24 @@
                 <input type="checkbox" id="bm-wrong-only" class="accent-red-600" />
                 <span>Incorrect Only</span>
               </label>
+              <button id="btn-launch-mistake-cbt" type="button" class="text-xs bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg font-bold shadow-sm flex items-center gap-1.5 cursor-pointer">
+                <i class="fa-solid fa-bolt"></i>
+                <span>Launch Mistake Mini-CBT</span>
+              </button>
               <button id="btn-refresh-bookmarks" class="text-xs bg-white border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg font-semibold text-slate-700 shadow-sm flex items-center gap-1.5">
                 <i class="fa-solid fa-arrows-rotate"></i>
                 <span>Refresh</span>
               </button>
             </div>
+          </div>
+          <div id="bm-error-tag-filters" class="px-5 py-2.5 bg-slate-50/70 border-b border-slate-200 flex items-center gap-1.5 flex-wrap text-[11px]">
+            <span class="text-slate-500 font-bold uppercase tracking-wider mr-1">Error Reason:</span>
+            <button type="button" data-error-tag="" class="bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-sky-600 text-white cursor-pointer">All</button>
+            <button type="button" data-error-tag="Silly Mistake" class="bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Silly Mistake</button>
+            <button type="button" data-error-tag="Concept Gap" class="bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Concept Gap</button>
+            <button type="button" data-error-tag="Formula Forgot" class="bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Formula Forgot</button>
+            <button type="button" data-error-tag="Time Pressure" class="bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Time Pressure</button>
+            <button type="button" data-error-tag="Calculation Error" class="bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer">Calculation Error</button>
           </div>
           <div id="student-bookmarks-list" class="p-4 space-y-3">
             <!-- Dynamically populated -->

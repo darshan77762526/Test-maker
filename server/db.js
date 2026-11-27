@@ -158,6 +158,7 @@ async function initDatabase() {
       user_response TEXT,
       official_answer TEXT,
       note TEXT DEFAULT '',
+      error_tag TEXT DEFAULT '',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -213,6 +214,7 @@ async function initDatabase() {
   await query.exec(`ALTER TABLE tests ADD COLUMN target_emails TEXT DEFAULT '[]'`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN tab_switch_limit INTEGER DEFAULT 0`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN practice_mode INTEGER DEFAULT 0`).catch(() => {});
+  await query.exec(`ALTER TABLE bookmarks ADD COLUMN error_tag TEXT DEFAULT ''`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN proctoring_photos TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN violations_json TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN subject_stats_json TEXT`).catch(() => {});

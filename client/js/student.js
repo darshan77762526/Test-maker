@@ -4,6 +4,8 @@
 window.StudentModule = {
   analysisCache: null,
   bookmarksCache: [],
+  activeErrorTagFilter: '',
+  charts: { trend: null, subject: null, errors: null },
 
   escHtml(str) {
     return typeof window.escapeHtml === 'function'
@@ -45,6 +47,7 @@ window.StudentModule = {
 
         if (target === 'student-tab-catalog') this.loadCatalog();
         if (target === 'student-tab-history') this.loadAttempts();
+        if (target === 'student-tab-progress') this.loadProgressAnalytics();
         if (target === 'student-tab-bookmarks') this.loadBookmarks();
         if (target === 'student-tab-requests') this.loadRequests();
       });
@@ -54,10 +57,24 @@ window.StudentModule = {
   bindButtons() {
     document.getElementById('btn-refresh-tests')?.addEventListener('click', () => this.loadCatalog());
     document.getElementById('btn-refresh-history')?.addEventListener('click', () => this.loadAttempts());
+    document.getElementById('btn-refresh-progress')?.addEventListener('click', () => this.loadProgressAnalytics());
     document.getElementById('btn-refresh-bookmarks')?.addEventListener('click', () => this.loadBookmarks());
+    document.getElementById('btn-launch-mistake-cbt')?.addEventListener('click', () => this.launchMistakeMiniCbt());
     document.getElementById('btn-refresh-requests')?.addEventListener('click', () => this.loadRequests());
     document.getElementById('bm-subject-filter')?.addEventListener('change', () => this.renderBookmarks());
     document.getElementById('bm-wrong-only')?.addEventListener('change', () => this.renderBookmarks());
+    document.getElementById('bm-error-tag-filters')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.bm-tag-pill');
+      if (!btn) return;
+      this.activeErrorTagFilter = btn.getAttribute('data-error-tag') || '';
+      document.querySelectorAll('#bm-error-tag-filters .bm-tag-pill').forEach(p => {
+        const isSel = (p.getAttribute('data-error-tag') || '') === this.activeErrorTagFilter;
+        p.className = isSel
+          ? 'bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-sky-600 text-white cursor-pointer'
+          : 'bm-tag-pill px-2.5 py-1 rounded-full font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 cursor-pointer';
+      });
+      this.renderBookmarks();
+    });
 
     document.getElementById('req-pdf-file')?.addEventListener('change', (e) => {
       const f = e.target.files?.[0];
@@ -527,14 +544,30 @@ window.StudentModule = {
     }
   },
 
+  getErrorTagBadgeHtml(tag) {
+    const t = String(tag || '').trim();
+    if (!t) return '';
+    const palette = {
+      'Silly Mistake': 'bg-amber-100 text-amber-800 border-amber-300',
+      'Concept Gap': 'bg-red-100 text-red-800 border-red-300',
+      'Formula Forgot': 'bg-purple-100 text-purple-800 border-purple-300',
+      'Time Pressure': 'bg-orange-100 text-orange-800 border-orange-300',
+      'Calculation Error': 'bg-rose-100 text-rose-800 border-rose-300'
+    };
+    const cls = palette[t] || 'bg-slate-100 text-slate-700 border-slate-300';
+    return `<span class="px-2 py-0.5 rounded border font-bold text-[10px] ${cls}">${escapeHtml(t)}</span>`;
+  },
+
   renderBookmarks() {
     const container = document.getElementById('student-bookmarks-list');
     if (!container) return;
     const subFilter = document.getElementById('bm-subject-filter')?.value || '';
     const wrongOnly = !!document.getElementById('bm-wrong-only')?.checked;
+    const tagFilter = this.activeErrorTagFilter || '';
 
     const filtered = (this.bookmarksCache || []).filter(b => {
       if (subFilter && b.subject !== subFilter) return false;
+      if (tagFilter && String(b.errorTag || '').trim() !== tagFilter) return false;
       if (wrongOnly) {
         if (!b.userResponse || String(b.userResponse).trim().toUpperCase() === String(b.officialAnswer).trim().toUpperCase()) {
           return false;
@@ -544,7 +577,7 @@ window.StudentModule = {
     });
 
     if (filtered.length === 0) {
-      container.innerHTML = `<div class="py-10 text-center text-slate-400 text-xs">No bookmarked questions yet. Bookmark questions inside Rewatch or Personal Analysis!</div>`;
+      container.innerHTML = `<div class="py-10 text-center text-slate-400 text-xs">No bookmarked questions match the selected filters. Bookmark or tag questions inside Rewatch or Personal Analysis!</div>`;
       return;
     }
 
@@ -554,6 +587,7 @@ window.StudentModule = {
           <div class="flex items-center gap-2 flex-wrap">
             <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[11px]">★ Q.${escapeHtml(b.qNum)}</span>
             <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-semibold text-[10px]">${escapeHtml(b.subject || 'General')}</span>
+            ${this.getErrorTagBadgeHtml(b.errorTag)}
             <span class="text-xs font-bold text-slate-800">${escapeHtml(b.testTitle || 'CBT Paper')}</span>
           </div>
           <div class="flex items-center gap-1.5">
@@ -601,6 +635,7 @@ window.StudentModule = {
           <span>Your Answer: <strong class="text-red-600">${escapeHtml(userResp || 'Unattempted')}</strong></span>
           <span>Official Answer Key: <strong class="text-emerald-800">${escapeHtml(q.answer || officialAns)}</strong></span>
         </div>
+        ${q.solution ? `<div class="bg-sky-50 border border-sky-200 rounded-xl p-3 text-xs text-slate-800"><div class="font-bold text-sky-900 uppercase mb-1">Verified Solution</div><div>${escapeHtml(String(q.solution).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())}</div></div>` : ''}
         ${safeSolImg ? `<div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1"><div class="text-[11px] font-bold text-sky-900 uppercase">Solution</div><img src="${escapeHtml(safeSolImg)}" alt="Solution Diagram" class="max-h-72 mx-auto rounded object-contain" /></div>` : ''}
       `;
     } catch (err) {
@@ -617,6 +652,169 @@ window.StudentModule = {
       App.toast('Removed from Mistake Notebook', 'info');
     } catch (e) {
       App.toast(e.message, 'error');
+    }
+  },
+
+  async launchMistakeMiniCbt() {
+    if (!App.token) {
+      App.toast('Please sign in first.', 'error');
+      return;
+    }
+    const subject = document.getElementById('bm-subject-filter')?.value || '';
+    const errorTag = this.activeErrorTagFilter || '';
+    const btn = document.getElementById('btn-launch-mistake-cbt');
+    const win = window.open('about:blank', '_blank');
+
+    if (btn) btn.disabled = true;
+    try {
+      const res = await App.apiFetch('/api/tests/mistake-cbt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subject, errorTag, limit: 20 })
+      });
+      if (!res.ok) {
+        const errData = await App.safeJson(res);
+        throw new Error(errData.error || 'Could not generate Mistake Mini-CBT');
+      }
+      const html = await res.text();
+      if (win && !win.closed) {
+        win.document.open();
+        win.document.write(html);
+        win.document.close();
+      } else {
+        const blobUrl = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+        window.location.href = blobUrl;
+      }
+    } catch (err) {
+      if (win && !win.closed) win.close();
+      App.toast(err.message || 'Mini-CBT launch failed', 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async loadProgressAnalytics() {
+    try {
+      const res = await App.apiFetch('/api/tests/my-analytics');
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load analytics');
+
+      const sum = data.summary || {};
+      const setTxt = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = String(val);
+      };
+      setTxt('prog-kpi-tests', sum.totalAttempts || 0);
+      setTxt('prog-kpi-score', `${sum.avgScorePct || 0}%`);
+      setTxt('prog-kpi-acc', `${sum.avgAccuracyPct || 0}%`);
+      setTxt('prog-kpi-bookmarks', sum.totalBookmarks || 0);
+
+      this.renderProgressCharts(data);
+    } catch (err) {
+      App.toast(err.message || 'Failed to load progress charts', 'error');
+    }
+  },
+
+  renderProgressCharts(data) {
+    const timeline = data.timeline || [];
+    const subAvgs = data.subjectAverages || [];
+    const tagCounts = data.errorTagCounts || {};
+
+    document.getElementById('prog-trend-empty')?.classList.toggle('hidden', timeline.length > 0);
+    document.getElementById('prog-subject-empty')?.classList.toggle('hidden', subAvgs.length > 0);
+    const totalTagged = Object.values(tagCounts).reduce((a, b) => a + (Number(b) || 0), 0);
+    document.getElementById('prog-error-empty')?.classList.toggle('hidden', totalTagged > 0);
+
+    if (typeof Chart === 'undefined') return;
+
+    ['trend', 'subject', 'errors'].forEach(k => {
+      if (this.charts[k]) {
+        try { this.charts[k].destroy(); } catch (e) {}
+        this.charts[k] = null;
+      }
+    });
+
+    const trendCanvas = document.getElementById('chart-progress-trend');
+    if (trendCanvas) {
+      const ctx = trendCanvas.getContext('2d');
+      this.charts.trend = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: timeline.map((t, idx) => `${(t.testTitle || 'Test').slice(0, 18)} (#${idx + 1})`),
+          datasets: [
+            {
+              label: 'Score %',
+              data: timeline.map(t => t.scorePct),
+              borderColor: '#0284c7',
+              backgroundColor: 'rgba(2, 132, 199, 0.14)',
+              fill: true,
+              tension: 0.3
+            },
+            {
+              label: 'Accuracy %',
+              data: timeline.map(t => t.accuracy),
+              borderColor: '#10b981',
+              backgroundColor: 'rgba(16, 185, 129, 0.12)',
+              fill: false,
+              tension: 0.3
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { min: 0, max: 100 } }
+        }
+      });
+    }
+
+    const subCanvas = document.getElementById('chart-subject-bars');
+    if (subCanvas) {
+      const ctx = subCanvas.getContext('2d');
+      this.charts.subject = new Chart(ctx, {
+        type: 'bar',
+        data: {
+          labels: subAvgs.map(s => s.subject),
+          datasets: [
+            {
+              label: 'Avg Accuracy %',
+              data: subAvgs.map(s => s.avgAccuracyPct),
+              backgroundColor: '#10b981'
+            },
+            {
+              label: 'Avg Score %',
+              data: subAvgs.map(s => s.avgScorePct),
+              backgroundColor: '#0284c7'
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: { y: { min: 0, max: 100 } }
+        }
+      });
+    }
+
+    const errCanvas = document.getElementById('chart-error-doughnut');
+    if (errCanvas) {
+      const ctx = errCanvas.getContext('2d');
+      const tagLabels = Object.keys(tagCounts);
+      this.charts.errors = new Chart(ctx, {
+        type: 'doughnut',
+        data: {
+          labels: tagLabels,
+          datasets: [{
+            data: tagLabels.map(k => Number(tagCounts[k]) || 0),
+            backgroundColor: ['#f59e0b', '#ef4444', '#8b5cf6', '#f97316', '#e11d48']
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { position: 'bottom' } }
+        }
+      });
     }
   },
 

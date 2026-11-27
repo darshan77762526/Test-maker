@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const { query } = require('../db');
 const { authenticate, JWT_SECRET } = require('../middleware/auth');
 const { createBridgeScript } = require('../utils/testBridge');
+const { buildMistakeMiniCbtHtml } = require('../utils/mistakeCbtBuilder');
 const {
   extractAnswerKeyMap,
   extractSingleQuestionDetail,
@@ -25,6 +26,13 @@ const firebaseStore = require('../firebase');
 
 const MAX_PDF_BYTES = 20 * 1024 * 1024;
 const DAILY_PDF_LIMIT = 3;
+const VALID_BOOKMARK_ERROR_TAGS = [
+  'Silly Mistake',
+  'Concept Gap',
+  'Formula Forgot',
+  'Time Pressure',
+  'Calculation Error'
+];
 
 async function getStudentRequestUsage(email) {
   const cleanEmail = String(email || '').trim().toLowerCase();
@@ -278,48 +286,55 @@ router.get('/broadcast', async (req, res) => {
   return res.json({ broadcast });
 });
 
+async function getAllStudentBookmarks(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) return [];
+
+  const localRows = await query.all(
+    `SELECT * FROM bookmarks WHERE LOWER(user_email) = ? ORDER BY created_at DESC`,
+    [cleanEmail]
+  ).catch(() => []);
+
+  const byId = new Map();
+  for (const r of localRows) {
+    let opts = [];
+    try { opts = JSON.parse(r.options_json || '[]'); } catch (e) {}
+    byId.set(String(r.id), {
+      id: String(r.id),
+      testId: String(r.test_id),
+      testTitle: r.test_title || 'CBT Paper',
+      qNum: r.q_num,
+      subject: r.subject || 'General',
+      qType: r.q_type || 'MCQ',
+      qText: r.q_text || '',
+      options: opts,
+      userResponse: r.user_response || '',
+      officialAnswer: r.official_answer || '',
+      note: r.note || '',
+      errorTag: r.error_tag || '',
+      createdAt: r.created_at
+    });
+  }
+
+  if (firebaseStore.isAvailable()) {
+    const fbRows = await firebaseStore.getBookmarks(cleanEmail);
+    for (const fb of fbRows) {
+      if (!byId.has(String(fb.id))) {
+        byId.set(String(fb.id), { ...fb, errorTag: fb.errorTag || '' });
+      }
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+}
+
 /**
  * GET /api/tests/bookmarks
  * Mistake Notebook: candidate's personal bookmarked questions across all submitted tests
  */
 router.get('/bookmarks', authenticate, async (req, res) => {
   try {
-    const cleanEmail = (req.user.email || '').toLowerCase();
-    let localRows = await query.all(
-      `SELECT * FROM bookmarks WHERE LOWER(user_email) = ? ORDER BY created_at DESC`,
-      [cleanEmail]
-    ).catch(() => []);
-
-    const byId = new Map();
-    for (const r of localRows) {
-      let opts = [];
-      try { opts = JSON.parse(r.options_json || '[]'); } catch (e) {}
-      byId.set(String(r.id), {
-        id: String(r.id),
-        testId: String(r.test_id),
-        testTitle: r.test_title || 'CBT Paper',
-        qNum: r.q_num,
-        subject: r.subject || 'General',
-        qType: r.q_type || 'MCQ',
-        qText: r.q_text || '',
-        options: opts,
-        userResponse: r.user_response || '',
-        officialAnswer: r.official_answer || '',
-        note: r.note || '',
-        createdAt: r.created_at
-      });
-    }
-
-    if (firebaseStore.isAvailable() && cleanEmail) {
-      const fbRows = await firebaseStore.getBookmarks(cleanEmail);
-      for (const fb of fbRows) {
-        if (!byId.has(String(fb.id))) {
-          byId.set(String(fb.id), fb);
-        }
-      }
-    }
-
-    const list = Array.from(byId.values()).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    const list = await getAllStudentBookmarks(req.user.email);
     return res.json({ bookmarks: list });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to retrieve bookmarks' });
@@ -344,8 +359,13 @@ router.post('/bookmarks', authenticate, async (req, res) => {
       userResponse = '',
       officialAnswer = '',
       note = '',
+      errorTag = '',
       toggle = false
     } = req.body || {};
+
+    const cleanErrorTag = VALID_BOOKMARK_ERROR_TAGS.includes(String(errorTag || '').trim())
+      ? String(errorTag).trim()
+      : '';
 
     if (!testId || qNum === undefined || qNum === null) {
       return res.status(400).json({ error: 'testId and qNum are required' });
@@ -378,25 +398,38 @@ router.post('/bookmarks', authenticate, async (req, res) => {
     let finalType = qType;
     let finalOfficial = officialAnswer;
 
+    let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(testId);
+    }
+
     // Enrich missing metadata cleanly from server test if needed
-    if (!finalTitle || !finalText || !finalOfficial) {
-      let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
-      if (!test && firebaseStore.isAvailable()) {
-        test = await firebaseStore.getTest(testId);
-      }
-      if (test) {
-        if (!finalTitle) finalTitle = test.title || 'CBT Paper';
-        if (!finalText || !finalOfficial) {
-          const html = await loadTestHtml(test);
-          const qDet = html ? extractSingleQuestionDetail(html, qNum) : null;
-          if (qDet) {
-            if (!finalText) finalText = qDet.text;
-            if (!finalOptions.length) finalOptions = qDet.options;
-            if (finalSubject === 'General' && qDet.subject) finalSubject = qDet.subject;
-            if (qDet.type) finalType = qDet.type;
-            if (!finalOfficial) finalOfficial = qDet.answer;
-          }
+    if ((!finalTitle || !finalText || !finalOfficial) && test) {
+      if (!finalTitle) finalTitle = test.title || 'CBT Paper';
+      if (!finalText || !finalOfficial) {
+        const html = await loadTestHtml(test);
+        const qDet = html ? extractSingleQuestionDetail(html, qNum) : null;
+        if (qDet) {
+          if (!finalText) finalText = qDet.text;
+          if (!finalOptions.length) finalOptions = qDet.options;
+          if (finalSubject === 'General' && qDet.subject) finalSubject = qDet.subject;
+          if (qDet.type) finalType = qDet.type;
+          if (!finalOfficial) finalOfficial = qDet.answer;
         }
+      }
+    }
+
+    let canExposeKey = req.user.role === 'ADMIN' || (test && Number(test.practice_mode) === 1);
+    if (!canExposeKey) {
+      const sqliteUserId = req.user.sqliteId || req.user.id;
+      const localSub = await query.get(
+        `SELECT s.id FROM submissions s LEFT JOIN users u ON u.id = s.user_id WHERE s.test_id = ? AND (LOWER(u.email) = ? OR s.user_id = ?) LIMIT 1`,
+        [(test && test.id) || testId, cleanEmail, sqliteUserId]
+      ).catch(() => null);
+      if (localSub) canExposeKey = true;
+      else if (firebaseStore.isAvailable()) {
+        const fbSubs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
+        canExposeKey = fbSubs.some(s => String(s.test_id) === String((test && test.id) || testId) || String(s.test_id) === String(testId));
       }
     }
 
@@ -413,13 +446,14 @@ router.post('/bookmarks', authenticate, async (req, res) => {
       userResponse: userResponse !== null && userResponse !== undefined ? String(userResponse) : '',
       officialAnswer: finalOfficial !== null && finalOfficial !== undefined ? String(finalOfficial) : '',
       note: String(note || '').slice(0, 500),
+      errorTag: cleanErrorTag,
       createdAt
     };
 
     await query.run(
       `INSERT OR REPLACE INTO bookmarks
-       (id, user_email, test_id, test_title, q_num, subject, q_type, q_text, options_json, user_response, official_answer, note, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_email, test_id, test_title, q_num, subject, q_type, q_text, options_json, user_response, official_answer, note, error_tag, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         record.id,
         cleanEmail,
@@ -433,6 +467,7 @@ router.post('/bookmarks', authenticate, async (req, res) => {
         record.userResponse,
         record.officialAnswer,
         record.note,
+        record.errorTag,
         record.createdAt
       ]
     ).catch(() => {});
@@ -441,7 +476,11 @@ router.post('/bookmarks', authenticate, async (req, res) => {
       await firebaseStore.saveBookmark(cleanEmail, record).catch(() => {});
     }
 
-    return res.json({ bookmarked: true, bookmark: record, message: 'Saved to Mistake Notebook' });
+    return res.json({
+      bookmarked: true,
+      bookmark: canExposeKey ? record : { ...record, officialAnswer: '' },
+      message: 'Saved to Mistake Notebook'
+    });
   } catch (error) {
     console.error('Bookmark save error:', error);
     return res.status(500).json({ error: 'Failed to save bookmark' });
@@ -618,6 +657,247 @@ router.get('/my-attempts/:submissionId/analysis', authenticate, async (req, res)
   } catch (error) {
     console.error('Personal analysis error:', error);
     return res.status(500).json({ error: 'Failed to generate personal analysis' });
+  }
+});
+
+/**
+ * GET /api/tests/my-analytics
+ * Cross-test progress trend, cumulative subject averages & error-tag breakdown
+ */
+router.get('/my-analytics', authenticate, async (req, res) => {
+  try {
+    const cleanEmail = (req.user.email || '').trim().toLowerCase();
+    const sqliteUserId = req.user.sqliteId || req.user.id;
+
+    const subById = new Map();
+    const localSubs = await query.all(
+      `SELECT s.*, t.title AS test_title, t.test_code AS test_code
+       FROM submissions s
+       LEFT JOIN tests t ON t.id = s.test_id
+       LEFT JOIN users u ON u.id = s.user_id
+       WHERE s.user_id = ? OR LOWER(u.email) = ?
+       ORDER BY s.submitted_at ASC, s.id ASC`,
+      [sqliteUserId, cleanEmail]
+    ).catch(() => []);
+
+    for (const s of localSubs) {
+      subById.set(String(s.id), s);
+    }
+
+    if (firebaseStore.isAvailable()) {
+      const fbSubs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
+      for (const s of fbSubs) {
+        if (!subById.has(String(s.id))) {
+          subById.set(String(s.id), s);
+        }
+      }
+    }
+
+    // Build test lookup map for missing titles/codes across cold starts
+    const testMetaById = new Map();
+    const localTests = await query.all(`SELECT id, test_code, title FROM tests`).catch(() => []);
+    for (const t of localTests) testMetaById.set(String(t.id), t);
+    if (firebaseStore.isAvailable()) {
+      const fbTests = await firebaseStore.getTests().catch(() => []);
+      for (const t of fbTests) {
+        if (!testMetaById.has(String(t.id))) testMetaById.set(String(t.id), t);
+      }
+    }
+
+    const sortedSubs = Array.from(subById.values()).sort(
+      (a, b) => new Date(a.submitted_at || 0) - new Date(b.submitted_at || 0)
+    );
+
+    const subjectAccum = new Map();
+    const timeline = [];
+    let scorePctTotal = 0;
+    let accTotal = 0;
+    let bestScorePct = 0;
+
+    for (const s of sortedSubs) {
+      const tMeta = testMetaById.get(String(s.test_id)) || {};
+      const testTitle = s.test_title || tMeta.title || 'CBT Paper';
+      const testCode = s.test_code || tMeta.test_code || 'CBT';
+      const totalScore = Number(s.total_score) || 0;
+      const maxMarks = Number(s.max_marks) || 300;
+      const scorePct = maxMarks > 0 ? parseFloat(((totalScore / maxMarks) * 100).toFixed(1)) : 0;
+      const accuracy = Number(s.accuracy_percent ?? s.accuracy ?? 0);
+
+      scorePctTotal += scorePct;
+      accTotal += accuracy;
+      if (scorePct > bestScorePct) bestScorePct = scorePct;
+
+      timeline.push({
+        submissionId: String(s.id),
+        testId: String(s.test_id),
+        testTitle,
+        testCode,
+        submittedAt: s.submitted_at,
+        totalScore,
+        maxMarks,
+        scorePct,
+        accuracy,
+        timeTakenSec: Number(s.time_taken_sec) || 0
+      });
+
+      let subStats = [];
+      try {
+        const rawStats = s.subject_stats_json || s.subject_stats;
+        subStats = typeof rawStats === 'string' ? JSON.parse(rawStats) : (Array.isArray(rawStats) ? rawStats : []);
+      } catch (e) {}
+
+      for (const b of subStats) {
+        if (!b || !b.subject) continue;
+        const key = String(b.subject);
+        if (!subjectAccum.has(key)) {
+          subjectAccum.set(key, {
+            subject: key,
+            attemptsCount: 0,
+            totalScore: 0,
+            totalMaxMarks: 0,
+            totalCorrect: 0,
+            totalIncorrect: 0,
+            totalUnattempted: 0,
+            totalAttempted: 0,
+            totalQuestions: 0,
+            totalTimeSec: 0
+          });
+        }
+        const acc = subjectAccum.get(key);
+        acc.attemptsCount += 1;
+        acc.totalScore += Number(b.score) || 0;
+        acc.totalMaxMarks += Number(b.maxMarks) || 0;
+        acc.totalCorrect += Number(b.correct) || 0;
+        acc.totalIncorrect += Number(b.incorrect) || 0;
+        acc.totalUnattempted += Number(b.unattempted) || 0;
+        acc.totalAttempted += Number(b.attempted) || ((Number(b.correct) || 0) + (Number(b.incorrect) || 0));
+        acc.totalQuestions += Number(b.totalQuestions) || ((Number(b.correct) || 0) + (Number(b.incorrect) || 0) + (Number(b.unattempted) || 0));
+        acc.totalTimeSec += Number(b.timeSec) || 0;
+      }
+    }
+
+    const subjectAverages = Array.from(subjectAccum.values()).map(acc => ({
+      subject: acc.subject,
+      attemptsCount: acc.attemptsCount,
+      avgScorePct: acc.totalMaxMarks > 0 ? parseFloat(((acc.totalScore / acc.totalMaxMarks) * 100).toFixed(1)) : 0,
+      avgAccuracyPct: acc.totalAttempted > 0 ? parseFloat(((acc.totalCorrect / acc.totalAttempted) * 100).toFixed(1)) : 0,
+      totalCorrect: acc.totalCorrect,
+      totalIncorrect: acc.totalIncorrect,
+      totalUnattempted: acc.totalUnattempted,
+      totalQuestions: acc.totalQuestions,
+      avgSecPerQuestion: acc.totalQuestions > 0 ? Math.round(acc.totalTimeSec / acc.totalQuestions) : 0
+    }));
+
+    const bookmarks = await getAllStudentBookmarks(cleanEmail);
+    const errorTagCounts = {};
+    for (const tag of VALID_BOOKMARK_ERROR_TAGS) errorTagCounts[tag] = 0;
+    let untaggedBookmarks = 0;
+
+    for (const b of bookmarks) {
+      const t = String(b.errorTag || '').trim();
+      if (t && Object.prototype.hasOwnProperty.call(errorTagCounts, t)) {
+        errorTagCounts[t] += 1;
+      } else {
+        untaggedBookmarks += 1;
+      }
+    }
+
+    return res.json({
+      summary: {
+        totalAttempts: timeline.length,
+        avgScorePct: timeline.length > 0 ? parseFloat((scorePctTotal / timeline.length).toFixed(1)) : 0,
+        avgAccuracyPct: timeline.length > 0 ? parseFloat((accTotal / timeline.length).toFixed(1)) : 0,
+        bestScorePct: timeline.length > 0 ? bestScorePct : 0,
+        totalBookmarks: bookmarks.length,
+        untaggedBookmarks
+      },
+      timeline,
+      subjectAverages,
+      errorTagCounts
+    });
+  } catch (error) {
+    console.error('My analytics error:', error);
+    return res.status(500).json({ error: 'Failed to load student progress analytics' });
+  }
+});
+
+/**
+ * POST /api/tests/mistake-cbt
+ * Generate a self-contained NTA-style Mistake-Reattempt Mini-CBT from bookmarked questions
+ */
+router.post('/mistake-cbt', authenticate, async (req, res) => {
+  try {
+    const cleanEmail = (req.user.email || '').trim().toLowerCase();
+    const { subject = '', errorTag = '', limit = 20 } = req.body || {};
+    const subFilter = String(subject || '').trim().toLowerCase();
+    const tagFilter = String(errorTag || '').trim();
+    const maxCount = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
+
+    const allBookmarks = await getAllStudentBookmarks(cleanEmail);
+    const filtered = allBookmarks.filter(b => {
+      if (subFilter && String(b.subject || '').trim().toLowerCase() !== subFilter) return false;
+      if (tagFilter && String(b.errorTag || '').trim() !== tagFilter) return false;
+      return true;
+    }).slice(0, maxCount);
+
+    if (filtered.length === 0) {
+      return res.status(400).json({ error: 'No matching Mistake Notebook questions found for the selected filters.' });
+    }
+
+    const sourceHtmlCache = new Map();
+    const curatedQuestions = [];
+
+    for (let idx = 0; idx < filtered.length; idx++) {
+      const bm = filtered[idx];
+      const tKey = String(bm.testId || '');
+      let rawHtml = '';
+
+      if (tKey) {
+        if (sourceHtmlCache.has(tKey)) {
+          rawHtml = sourceHtmlCache.get(tKey);
+        } else {
+          let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [tKey, tKey]).catch(() => null);
+          if (!test && firebaseStore.isAvailable()) {
+            test = await firebaseStore.getTest(tKey);
+          }
+          rawHtml = test ? await loadTestHtml(test) : '';
+          sourceHtmlCache.set(tKey, rawHtml || '');
+        }
+      }
+
+      const detail = rawHtml ? extractSingleQuestionDetail(rawHtml, bm.qNum) : null;
+      curatedQuestions.push({
+        num: idx + 1,
+        origQNum: bm.qNum,
+        origTestId: bm.testId,
+        origTestTitle: bm.testTitle || 'CBT Paper',
+        errorTag: bm.errorTag || '',
+        subject: (detail && detail.subject) || bm.subject || 'General',
+        section: (detail && detail.section) || '',
+        type: (detail && detail.type) || bm.qType || 'MCQ',
+        text: (detail && detail.text) || bm.qText || '',
+        options: (detail && Array.isArray(detail.options) && detail.options.length > 0) ? detail.options : (Array.isArray(bm.options) ? bm.options : []),
+        qImg: (detail && detail.qImg) || null,
+        solImg: (detail && detail.solImg) || null,
+        solution: (detail && detail.solution) || null,
+        answer: (detail && detail.answer) || bm.officialAnswer || ''
+      });
+    }
+
+    const html = buildMistakeMiniCbtHtml({
+      questions: curatedQuestions,
+      studentName: req.user.name || 'Candidate',
+      filters: {
+        subject: String(subject || '').trim(),
+        errorTag: tagFilter
+      }
+    });
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    return res.send(html);
+  } catch (error) {
+    console.error('Mistake Mini-CBT generation error:', error);
+    return res.status(500).json({ error: 'Failed to generate Mistake-Reattempt Mini-CBT' });
   }
 });
 
@@ -1158,7 +1438,8 @@ router.get('/:id/run', authenticate, async (req, res) => {
           accuracy: rewatchGraded.accuracy,
           subjectStats: rewatchGraded.subjectStats,
           answerKey: rewatchGraded.answerKey,
-          solImgMap: rewatchGraded.solImgMap || {}
+          solImgMap: rewatchGraded.solImgMap || {},
+          solutionMap: rewatchGraded.solutionMap || {}
         };
       }
     }
@@ -1223,6 +1504,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
 
     let gradedAnswerKey = null;
     let gradedSolImgMap = {};
+    let gradedSolutionMap = {};
     let subjectStats = [];
     let questionResults = [];
     const serverGraded = gradeSubmission(answersJson, answerKeyMap, markingScheme, keyOverrides);
@@ -1238,6 +1520,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       accuracy = serverGraded.accuracy;
       gradedAnswerKey = serverGraded.answerKey;
       gradedSolImgMap = serverGraded.solImgMap || {};
+      gradedSolutionMap = serverGraded.solutionMap || {};
       subjectStats = serverGraded.subjectStats || [];
       questionResults = serverGraded.questionResults || [];
     } else {
@@ -1335,6 +1618,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       accuracy,
       answerKey: gradedAnswerKey,
       solImgMap: gradedSolImgMap,
+      solutionMap: gradedSolutionMap,
       subjectStats,
       markingScheme,
       serverSummary: {
@@ -1345,6 +1629,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
         maxMarks,
         accuracy,
         solImgMap: gradedSolImgMap,
+        solutionMap: gradedSolutionMap,
         subjectStats,
         questionResults
       }

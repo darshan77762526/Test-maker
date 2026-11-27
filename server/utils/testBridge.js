@@ -231,6 +231,23 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     color: #ffffff;
     font-family: 'Inter', system-ui, sans-serif;
   }
+  .cbt-bm-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .cbt-bm-tag-select {
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    cursor: pointer;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
   .cbt-bm-btn {
     display: inline-flex;
     align-items: center;
@@ -249,6 +266,70 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     background: #fef3c7;
     border-color: #f59e0b;
     color: #92400e;
+  }
+  .cbt-live-save-btn {
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .cbt-live-save-btn:hover { background: rgba(255, 255, 255, 0.22); }
+  .cbt-live-save-btn.saved {
+    background: rgba(245, 158, 11, 0.28);
+    border-color: #fbbf24;
+    color: #fde68a;
+  }
+  .cbt-qt-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.16);
+    color: #a7f3d0;
+    font-size: 11px;
+    font-weight: 700;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+  .cbt-qt-pill.cbt-qt-amber {
+    border-color: rgba(245, 158, 11, 0.65);
+    background: rgba(245, 158, 11, 0.22);
+    color: #fde68a;
+  }
+  .cbt-qt-pill.cbt-qt-red {
+    border-color: rgba(239, 68, 68, 0.75);
+    background: rgba(239, 68, 68, 0.24);
+    color: #fecaca;
+  }
+  .cbt-qt-select {
+    background: rgba(15, 23, 42, 0.65);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 4px;
+    cursor: pointer;
+  }
+  #cbt-qt-bar-wrap {
+    width: 100%;
+    height: 3px;
+    background: rgba(148, 163, 184, 0.25);
+    border-radius: 9999px;
+    overflow: hidden;
+    margin-top: 6px;
+  }
+  #cbt-qt-bar {
+    height: 100%;
+    width: 0%;
+    background: #10b981;
+    transition: width 0.35s ease, background-color 0.25s ease;
   }
   #btn-start-exam {
     cursor: pointer !important;
@@ -377,6 +458,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   const PAST_ANSWERS = ${safePastAnswers};
   const PAST_SUMMARY = ${safePastSummary};
   const SERVER_GRADED = ${safeServerGraded};
+  const PRACTICE_MODE = ${Boolean(meta.practiceMode)};
+  const HAS_NATIVE_Q_TIMER = !!document.getElementById('q-timer-pill');
+  const ERROR_TAGS = ['Silly Mistake', 'Concept Gap', 'Formula Forgot', 'Time Pressure', 'Calculation Error'];
   const ALLOW_RETAKE = ${safeAllowRetake};
   const TAB_SWITCH_LIMIT = ${safeTabSwitchLimit};
   const MARKING_SCHEME = ${safeMarkingScheme};
@@ -389,6 +473,13 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   let hydratedSubmitReady = !SERVER_GRADED;
   let heartbeatTimer = null;
   let lowTimeTimer = null;
+  let qTimerInterval = null;
+  let qTimerTargetSec = (() => {
+    try {
+      const saved = Number(localStorage.getItem('cbt_qtimer_target'));
+      return [90, 120, 180].includes(saved) ? saved : 120;
+    } catch (e) { return 120; }
+  })();
   let localDraftTimer = null;
   let serverDraftTimer = null;
   let activeStream = null;
@@ -398,6 +489,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   let warned1Min = false;
   let autoTriggeredByTabLimit = false;
   let bookmarkedSet = new Set();
+  const bookmarkedTagsMap = {};
+  const hiddenStrictNodes = [];
   const proctoringSnapshots = [];
   const violations = {
     tabSwitches: 0,
@@ -650,9 +743,13 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     });
   });
 
-  // Save draft checkpoint right after candidate interacts during exam
+  // Save draft checkpoint right after candidate interacts during exam & refresh Q timer
   document.addEventListener('click', () => {
-    if (isExamActive && !isExamSubmitted) setTimeout(persistLocalDraftNow, 80);
+    if (isExamActive && !isExamSubmitted) {
+      setTimeout(persistLocalDraftNow, 80);
+      if (!HAS_NATIVE_Q_TIMER) setTimeout(syncPerQuestionTimer, 20);
+      setTimeout(syncLiveSaveBtn, 20);
+    }
   });
   document.addEventListener('input', () => {
     if (isExamActive && !isExamSubmitted) setTimeout(persistLocalDraftNow, 150);
@@ -804,23 +901,183 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   }
   initToolsDrawer();
 
+  function enforceStrictModeUi(hide) {
+    if (PRACTICE_MODE) return;
+    try {
+      if (hide) {
+        const keySel = document.getElementById('sel-keymode');
+        if (keySel) {
+          keySel.value = 'click';
+          keySel.disabled = true;
+          const wrap = keySel.closest('div');
+          if (wrap) wrap.style.display = 'none';
+        }
+
+        const rtState = typeof state !== 'undefined' ? state : window.state;
+        if (rtState) {
+          rtState.autoShowKey = false;
+          rtState.keyRevealedForCurrent = false;
+        }
+
+        const qScroll = document.getElementById('question-scroll-area');
+        const qText = document.getElementById('q-text-box');
+        const mcqBox = document.getElementById('mcq-container');
+        const akToggle = document.getElementById('btn-toggle-ak-single');
+        const akFullToggle = document.getElementById('btn-toggle-ak-full');
+        const panel = (akToggle && akToggle.closest('.rounded-xl')) || (akFullToggle && akFullToggle.closest('.rounded-xl'));
+        if (panel && (!qText || !panel.contains(qText)) && (!mcqBox || !panel.contains(mcqBox)) && (!qScroll || panel !== qScroll)) {
+          if (panel.style.display !== 'none') {
+            hiddenStrictNodes.push({ el: panel, prevDisplay: panel.style.display });
+            panel.style.display = 'none';
+          }
+        }
+        ['btn-toggle-ak-single', 'btn-toggle-ak-full', 'ak-inline-badge', 'ak-inline-detail', 'ak-inline-sol-wrap', 'ak-full-grid'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el && el.style.display !== 'none') {
+            hiddenStrictNodes.push({ el, prevDisplay: el.style.display });
+            el.style.display = 'none';
+          }
+        });
+      } else {
+        while (hiddenStrictNodes.length > 0) {
+          const item = hiddenStrictNodes.pop();
+          if (item && item.el) item.el.style.display = item.prevDisplay || '';
+        }
+      }
+    } catch (e) {}
+  }
+
+  function formatMmSs(totalSec) {
+    const s = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return mm + ':' + ss;
+  }
+
+  function syncPerQuestionTimer() {
+    const pill = document.getElementById('q-timer-pill');
+    const elapsedEl = document.getElementById('cbt-qt-elapsed');
+    const targetEl = document.getElementById('cbt-qt-target');
+    const bar = document.getElementById('cbt-qt-bar');
+    if (!pill || !elapsedEl || !targetEl || !bar || HAS_NATIVE_Q_TIMER) return;
+
+    let sec = 0;
+    try {
+      const st = typeof state !== 'undefined' ? state : window.state;
+      const qs = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
+      const curQ = (Array.isArray(qs) && st && typeof st.currentIdx === 'number') ? qs[st.currentIdx] : null;
+      if (curQ && st.answers && st.answers[curQ.num]) {
+        sec = Math.max(0, Number(st.answers[curQ.num].timeSec) || 0);
+      }
+    } catch (e) {}
+
+    const tgt = qTimerTargetSec || 120;
+    elapsedEl.textContent = formatMmSs(sec);
+    targetEl.textContent = '/ ' + formatMmSs(tgt);
+
+    const pct = Math.min(100, Math.round((sec / tgt) * 100));
+    bar.style.width = pct + '%';
+
+    pill.classList.remove('cbt-qt-amber', 'cbt-qt-red');
+    if (sec >= tgt) {
+      pill.classList.add('cbt-qt-red');
+      pill.setAttribute('data-state', 'red');
+      bar.style.backgroundColor = '#ef4444';
+    } else if (sec >= tgt * 0.75) {
+      pill.classList.add('cbt-qt-amber');
+      pill.setAttribute('data-state', 'amber');
+      bar.style.backgroundColor = '#f59e0b';
+    } else {
+      pill.setAttribute('data-state', 'emerald');
+      bar.style.backgroundColor = '#10b981';
+    }
+  }
+
+  function ensurePerQuestionTimer() {
+    if (HAS_NATIVE_Q_TIMER) return;
+    const examView = document.getElementById('view-exam');
+    if (!examView) return;
+    const headerEl = examView.querySelector('header') || examView.firstElementChild;
+    const submitBtn = examView.querySelector('#btn-open-submit, #btn-submit-exam-top');
+    const actionGroup = submitBtn ? submitBtn.parentElement : headerEl;
+    if (!headerEl || !actionGroup) return;
+
+    if (!document.getElementById('q-timer-pill')) {
+      const pill = document.createElement('div');
+      pill.id = 'q-timer-pill';
+      pill.className = 'cbt-qt-pill';
+      pill.setAttribute('data-state', 'emerald');
+      pill.innerHTML =
+        '<span style="text-transform:uppercase; font-size:10px; opacity:0.9;">Q Time</span>' +
+        '<span id="cbt-qt-elapsed" style="font-family:monospace; font-weight:800; font-size:12px;">00:00</span>' +
+        '<span id="cbt-qt-target" style="font-family:monospace; font-size:11px; opacity:0.8;">/ 02:00</span>' +
+        '<select id="cbt-qt-select" class="cbt-qt-select" title="Per-Question Target">' +
+          '<option value="90"' + (qTimerTargetSec === 90 ? ' selected' : '') + '>90s</option>' +
+          '<option value="120"' + (qTimerTargetSec === 120 ? ' selected' : '') + '>120s</option>' +
+          '<option value="180"' + (qTimerTargetSec === 180 ? ' selected' : '') + '>180s</option>' +
+        '</select>';
+      actionGroup.insertBefore(pill, actionGroup.firstChild);
+
+      const sel = pill.querySelector('#cbt-qt-select');
+      if (sel) {
+        sel.addEventListener('change', (e) => {
+          const v = Number(e.target.value);
+          if ([90, 120, 180].includes(v)) {
+            qTimerTargetSec = v;
+            try { localStorage.setItem('cbt_qtimer_target', String(v)); } catch (err) {}
+            syncPerQuestionTimer();
+          }
+        });
+      }
+    } else {
+      document.getElementById('q-timer-pill').style.display = 'inline-flex';
+    }
+
+    if (!document.getElementById('cbt-qt-bar-wrap')) {
+      const barWrap = document.createElement('div');
+      barWrap.id = 'cbt-qt-bar-wrap';
+      barWrap.innerHTML = '<div id="cbt-qt-bar"></div>';
+      headerEl.appendChild(barWrap);
+    } else {
+      document.getElementById('cbt-qt-bar-wrap').style.display = 'block';
+    }
+
+    syncPerQuestionTimer();
+  }
+
   function updateExamChromeVisibility(active) {
     isExamActive = !!active;
     if (portalStrip) {
       portalStrip.style.display = active ? 'none' : 'flex';
     }
     if (active) {
+      if (!PRACTICE_MODE && !PAST_ANSWERS && !isExamSubmitted) {
+        enforceStrictModeUi(true);
+      }
       ensureExamHeaderControls();
+      ensurePerQuestionTimer();
       startLowTimeMonitor();
       startDraftCheckpointing();
+      if (qTimerInterval) clearInterval(qTimerInterval);
+      if (!HAS_NATIVE_Q_TIMER) {
+        qTimerInterval = setInterval(syncPerQuestionTimer, 400);
+      }
+      loadMyBookmarkedSet();
     } else {
       const fsB = document.getElementById('cbt-fs-banner');
       if (fsB) fsB.style.display = 'none';
       const drawer = document.getElementById('cbt-tools-drawer');
       if (drawer) drawer.style.display = 'none';
+      if (!HAS_NATIVE_Q_TIMER) {
+        const qp = document.getElementById('q-timer-pill');
+        if (qp) qp.style.display = 'none';
+        const qbw = document.getElementById('cbt-qt-bar-wrap');
+        if (qbw) qbw.style.display = 'none';
+      }
       if (lowTimeTimer) clearInterval(lowTimeTimer);
       if (localDraftTimer) clearInterval(localDraftTimer);
       if (serverDraftTimer) clearInterval(serverDraftTimer);
+      if (qTimerInterval) clearInterval(qTimerInterval);
     }
   }
 
@@ -830,6 +1087,55 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     const submitBtn = examView.querySelector('#btn-open-submit, #btn-submit-exam-top');
     const actionGroup = submitBtn ? submitBtn.parentElement : null;
     if (!actionGroup) return;
+
+    if (!document.getElementById('cbt-exam-save-q')) {
+      const saveQBtn = document.createElement('button');
+      saveQBtn.id = 'cbt-exam-save-q';
+      saveQBtn.type = 'button';
+      saveQBtn.className = 'cbt-live-save-btn';
+      saveQBtn.textContent = '☆ Save Q';
+      saveQBtn.title = 'Save current question to Mistake Notebook';
+      saveQBtn.addEventListener('click', async () => {
+        const info = getActiveLiveQuestionInfo();
+        if (!info || !info.qNum) return;
+        saveQBtn.disabled = true;
+        try {
+          const { curQ, qNum, userResponse } = info;
+          const res = await fetch('/api/tests/bookmarks', {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              testId: TEST_ID,
+              testTitle: document.title || 'CBT Paper',
+              qNum,
+              subject: curQ ? (curQ.subject || 'General') : 'General',
+              qType: curQ ? (curQ.type || 'MCQ') : 'MCQ',
+              qText: curQ ? (curQ.text || '') : '',
+              options: curQ && Array.isArray(curQ.options) ? curQ.options : [],
+              userResponse,
+              officialAnswer: PRACTICE_MODE && curQ && curQ.answer ? String(curQ.answer) : '',
+              errorTag: bookmarkedTagsMap[qNum] || '',
+              toggle: true
+            })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            if (data.bookmarked) {
+              bookmarkedSet.add(qNum);
+              showSyncToast('★ Saved Q.' + qNum + ' to Mistake Notebook');
+            } else {
+              bookmarkedSet.delete(qNum);
+              bookmarkedTagsMap[qNum] = '';
+              showSyncToast('Removed Q.' + qNum + ' from Mistake Notebook');
+            }
+            syncLiveSaveBtn();
+          }
+        } catch (err) {}
+        saveQBtn.disabled = false;
+      });
+      actionGroup.insertBefore(saveQBtn, actionGroup.firstChild);
+      syncLiveSaveBtn();
+    }
 
     if (!document.getElementById('cbt-exam-tools-btn')) {
       const toolsBtn = document.createElement('button');
@@ -1001,8 +1307,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     }
   }
 
-  function hydrateQuestionsFromKey(answerKey, solImgMap) {
-    if (!answerKey && !solImgMap) return;
+  function hydrateQuestionsFromKey(answerKey, solImgMap, solutionMap) {
+    if (!answerKey && !solImgMap && !solutionMap) return;
     try {
       const qs = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
       if (Array.isArray(qs)) {
@@ -1010,6 +1316,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
           const k = String(q.num);
           if (answerKey && answerKey[k] !== undefined) q.answer = answerKey[k];
           if (solImgMap && solImgMap[k]) q.solImg = solImgMap[k];
+          if (solutionMap && solutionMap[k]) q.solution = solutionMap[k];
         });
       }
     } catch (e) {}
@@ -1074,7 +1381,32 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     } catch (e) {}
   }
 
-  // Mistake Notebook Bookmark Buttons on Review Cards
+  function getActiveLiveQuestionInfo() {
+    try {
+      const st = typeof state !== 'undefined' ? state : window.state;
+      const qs = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
+      const curQ = (Array.isArray(qs) && st && typeof st.currentIdx === 'number') ? qs[st.currentIdx] : null;
+      if (!curQ) return null;
+      const qNum = String(curQ.num);
+      const ansEntry = st.answers ? st.answers[qNum] : null;
+      const userResponse = ansEntry && ansEntry.response !== null && ansEntry.response !== undefined ? String(ansEntry.response) : '';
+      return { curQ, qNum, userResponse };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function syncLiveSaveBtn() {
+    const btn = document.getElementById('cbt-exam-save-q');
+    if (!btn) return;
+    const info = getActiveLiveQuestionInfo();
+    const qNum = info ? info.qNum : null;
+    const isSaved = !!(qNum && bookmarkedSet.has(qNum));
+    btn.className = 'cbt-live-save-btn' + (isSaved ? ' saved' : '');
+    btn.textContent = isSaved ? '★ Saved' : '☆ Save Q';
+  }
+
+  // Mistake Notebook Bookmark & Error-Reason Tag Controls on Review Cards
   async function loadMyBookmarkedSet() {
     try {
       const res = await fetch('/api/tests/bookmarks', {
@@ -1082,8 +1414,12 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       });
       if (!res.ok) return;
       const data = await res.json();
-      const ids = (data.bookmarks || []).filter(b => String(b.testId) === String(TEST_ID)).map(b => String(b.qNum));
-      bookmarkedSet = new Set(ids);
+      const mine = (data.bookmarks || []).filter(b => String(b.testId) === String(TEST_ID));
+      bookmarkedSet = new Set(mine.map(b => String(b.qNum)));
+      mine.forEach(b => {
+        bookmarkedTagsMap[String(b.qNum)] = b.errorTag || '';
+      });
+      syncLiveSaveBtn();
       decorateReviewCards();
     } catch (e) {}
   }
@@ -1095,46 +1431,106 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     const st = typeof state !== 'undefined' ? state : window.state;
     const cards = Array.from(list.children);
     cards.forEach(card => {
-      if (card.querySelector('.cbt-bm-btn')) return;
       const txt = card.textContent || '';
-      const m = txt.match(/(?:Q\.?|Question)\s*(\d+)/i);
+      const m = txt.match(/(?:Q\\.?|Question)\\s*(\\d+)/i);
       if (!m) return;
       const qNum = m[1];
+      const isBm = bookmarkedSet.has(String(qNum));
+      const curTag = bookmarkedTagsMap[String(qNum)] || '';
+
+      const existingBtn = card.querySelector('.cbt-bm-btn');
+      if (existingBtn) {
+        existingBtn.className = 'cbt-bm-btn' + (isBm ? ' active' : '');
+        existingBtn.textContent = isBm ? '★ Bookmarked' : '☆ Bookmark';
+        const existingSel = card.querySelector('.cbt-bm-tag-select');
+        if (existingSel && existingSel.value !== curTag) {
+          existingSel.value = curTag;
+        }
+        return;
+      }
+
       const qObj = Array.isArray(qs) ? qs.find(x => String(x.num) === String(qNum)) : null;
       const ansEntry = st && st.answers ? st.answers[qNum] : null;
+
+      const controls = document.createElement('span');
+      controls.className = 'cbt-bm-controls';
+
+      const tagSelect = document.createElement('select');
+      tagSelect.className = 'cbt-bm-tag-select';
+      tagSelect.title = 'Tag Error Reason (saves to Mistake Notebook)';
+      const emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = 'Error Reason...';
+      tagSelect.appendChild(emptyOpt);
+      ERROR_TAGS.forEach(t => {
+        const opt = document.createElement('option');
+        opt.value = t;
+        opt.textContent = t;
+        tagSelect.appendChild(opt);
+      });
+      tagSelect.value = curTag;
+
       const btn = document.createElement('button');
       btn.type = 'button';
-      const isBm = bookmarkedSet.has(String(qNum));
       btn.className = 'cbt-bm-btn' + (isBm ? ' active' : '');
       btn.textContent = isBm ? '★ Bookmarked' : '☆ Bookmark';
-      btn.addEventListener('click', async () => {
+
+      async function saveBookmarkRequest({ toggle, errorTag }) {
+        const res = await fetch('/api/tests/bookmarks', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            testId: TEST_ID,
+            testTitle: document.title || 'CBT Paper',
+            qNum,
+            subject: qObj ? qObj.subject : 'General',
+            qType: qObj ? qObj.type : 'MCQ',
+            qText: qObj ? qObj.text : '',
+            options: qObj && Array.isArray(qObj.options) ? qObj.options : [],
+            userResponse: ansEntry && ansEntry.response ? String(ansEntry.response) : '',
+            officialAnswer: qObj && qObj.answer ? String(qObj.answer) : '',
+            errorTag: errorTag || '',
+            toggle: !!toggle
+          })
+        });
+        const data = await res.json();
+        return { res, data };
+      }
+
+      tagSelect.addEventListener('change', async () => {
+        const chosenTag = tagSelect.value || '';
+        tagSelect.disabled = true;
         btn.disabled = true;
         try {
-          const res = await fetch('/api/tests/bookmarks', {
-            method: 'POST',
-            headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              testId: TEST_ID,
-              testTitle: document.title || 'CBT Paper',
-              qNum,
-              subject: qObj ? qObj.subject : 'General',
-              qType: qObj ? qObj.type : 'MCQ',
-              qText: qObj ? qObj.text : '',
-              options: qObj && Array.isArray(qObj.options) ? qObj.options : [],
-              userResponse: ansEntry && ansEntry.response ? String(ansEntry.response) : '',
-              officialAnswer: qObj && qObj.answer ? String(qObj.answer) : '',
-              toggle: true
-            })
-          });
-          const data = await res.json();
+          const { res, data } = await saveBookmarkRequest({ toggle: false, errorTag: chosenTag });
+          if (res.ok && data.bookmarked) {
+            bookmarkedSet.add(String(qNum));
+            bookmarkedTagsMap[String(qNum)] = chosenTag;
+            btn.className = 'cbt-bm-btn active';
+            btn.textContent = '★ Bookmarked';
+            showSyncToast(chosenTag ? '★ Q.' + qNum + ' tagged "' + chosenTag + '" in Mistake Notebook' : '★ Updated Q.' + qNum + ' in Mistake Notebook');
+          }
+        } catch (err) {}
+        tagSelect.disabled = false;
+        btn.disabled = false;
+      });
+
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        tagSelect.disabled = true;
+        try {
+          const { res, data } = await saveBookmarkRequest({ toggle: true, errorTag: tagSelect.value || '' });
           if (res.ok) {
             if (data.bookmarked) {
               bookmarkedSet.add(String(qNum));
+              bookmarkedTagsMap[String(qNum)] = tagSelect.value || '';
               btn.className = 'cbt-bm-btn active';
               btn.textContent = '★ Bookmarked';
               showSyncToast('★ Saved Q.' + qNum + ' to Mistake Notebook');
             } else {
               bookmarkedSet.delete(String(qNum));
+              bookmarkedTagsMap[String(qNum)] = '';
+              tagSelect.value = '';
               btn.className = 'cbt-bm-btn';
               btn.textContent = '☆ Bookmark';
               showSyncToast('Removed Q.' + qNum + ' from Mistake Notebook');
@@ -1142,12 +1538,17 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
           }
         } catch (err) {}
         btn.disabled = false;
+        tagSelect.disabled = false;
       });
+
+      controls.appendChild(tagSelect);
+      controls.appendChild(btn);
+
       const headerRow = card.firstElementChild;
       if (headerRow && headerRow.tagName === 'DIV') {
-        headerRow.appendChild(btn);
+        headerRow.appendChild(controls);
       } else {
-        card.insertBefore(btn, card.firstChild);
+        card.insertBefore(controls, card.firstChild);
       }
     });
   }
@@ -1249,8 +1650,12 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       let resData = {};
       try { resData = raw ? JSON.parse(raw) : {}; } catch (e) {}
 
-      if (resData && (resData.answerKey || resData.solImgMap)) {
-        hydrateQuestionsFromKey(resData.answerKey, resData.solImgMap || (resData.serverSummary && resData.serverSummary.solImgMap));
+      if (resData && (resData.answerKey || resData.solImgMap || resData.solutionMap)) {
+        hydrateQuestionsFromKey(
+          resData.answerKey,
+          resData.solImgMap || (resData.serverSummary && resData.serverSummary.solImgMap),
+          resData.solutionMap || (resData.serverSummary && resData.serverSummary.solutionMap)
+        );
       }
       if (resData && resData.serverSummary) {
         resSummary = resData.serverSummary;
@@ -1261,6 +1666,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     } finally {
       if (gradingOverlay) gradingOverlay.style.display = 'none';
       hydratedSubmitReady = true;
+      enforceStrictModeUi(false);
       invokeNativeResultsOrSubmit(resSummary);
       showSyncToast('✓ Attempt Graded & Saved to Cloud Portal');
     }
@@ -1345,6 +1751,10 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         }
       }
 
+      if (!PRACTICE_MODE && !PAST_ANSWERS) {
+        enforceStrictModeUi(true);
+      }
+      syncPerQuestionTimer();
       persistLocalDraftNow();
       captureSilentSnapshot('exam_entry');
     }
@@ -1429,6 +1839,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         if (typeof window.renderPalette === 'function') window.renderPalette();
       }
       if (typeof window.startTimer === 'function') window.startTimer();
+      if (!PRACTICE_MODE) enforceStrictModeUi(true);
+      syncPerQuestionTimer();
       showSyncToast('↻ Restored saved answers & timer from previous session');
       return true;
     } catch (e) {
@@ -1437,6 +1849,19 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   }
 
   function initPostLoadHooks() {
+    if (!HAS_NATIVE_Q_TIMER && typeof window.visitQuestion === 'function' && !window.visitQuestion._cbtWrapped) {
+      const origVisitQ = window.visitQuestion;
+      const wrappedVisitQ = function() {
+        const res = origVisitQ.apply(this, arguments);
+        if (isExamActive && !isExamSubmitted) {
+          setTimeout(() => { syncPerQuestionTimer(); syncLiveSaveBtn(); }, 10);
+        }
+        return res;
+      };
+      wrappedVisitQ._cbtWrapped = true;
+      window.visitQuestion = wrappedVisitQ;
+    }
+
     if (PAST_ANSWERS) {
       isExamSubmitted = true;
       const modeBadge = document.getElementById('cbt-strip-mode');
@@ -1448,8 +1873,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         const retakeContainer = document.getElementById('cbt-retake-container');
         if (retakeContainer) retakeContainer.style.display = 'inline';
       }
-      if (PAST_SUMMARY && (PAST_SUMMARY.answerKey || PAST_SUMMARY.solImgMap)) {
-        hydrateQuestionsFromKey(PAST_SUMMARY.answerKey, PAST_SUMMARY.solImgMap);
+      if (PAST_SUMMARY && (PAST_SUMMARY.answerKey || PAST_SUMMARY.solImgMap || PAST_SUMMARY.solutionMap)) {
+        hydrateQuestionsFromKey(PAST_SUMMARY.answerKey, PAST_SUMMARY.solImgMap, PAST_SUMMARY.solutionMap);
       }
 
       setTimeout(() => {
@@ -1476,6 +1901,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         }
       }, 250);
     } else {
+      if (!PRACTICE_MODE) enforceStrictModeUi(true);
       const recoveryDraft = pickFreshestRecoveryDraft();
       if (recoveryDraft) {
         setTimeout(() => { restoreInProgressDraft(recoveryDraft); }, 200);

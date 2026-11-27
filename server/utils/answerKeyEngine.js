@@ -274,7 +274,9 @@ function parseQuestionsArray(htmlContent) {
         const subMatch = objStr.match(/["']?subject["']?\s*:\s*["']([^"']+)["']/);
         const secMatch = objStr.match(/["']?section["']?\s*:\s*["']([^"']+)["']/);
         const textMatch = objStr.match(/["']?text["']?\s*:\s*"((?:\\.|[^"\\])*)"/);
+        const qImg = extractStringProp(objStr, 'qImg');
         const solImg = extractStringProp(objStr, 'solImg');
+        const solution = extractStringProp(objStr, 'solution');
         if (numMatch) {
           const ansVal = ansMatch ? (ansMatch[1] ?? ansMatch[2] ?? ansMatch[3] ?? '') : '';
           list.push({
@@ -284,7 +286,9 @@ function parseQuestionsArray(htmlContent) {
             subject: subMatch ? subMatch[1].trim() : 'General',
             section: secMatch ? secMatch[1].trim() : '',
             text: textMatch ? textMatch[1] : '',
-            solImg
+            qImg,
+            solImg,
+            solution
           });
         }
         objStart = -1;
@@ -295,7 +299,7 @@ function parseQuestionsArray(htmlContent) {
 }
 
 /**
- * Extract map of { [questionNum]: { answer, type, subject, section, solImg } } from CBT HTML.
+ * Extract map of { [questionNum]: { answer, type, subject, section, solImg, solution } } from CBT HTML.
  */
 function extractAnswerKeyMap(htmlContent) {
   const questions = parseQuestionsArray(htmlContent);
@@ -307,7 +311,8 @@ function extractAnswerKeyMap(htmlContent) {
         type: String(q.type || 'MCQ').trim(),
         subject: String(q.subject || 'General').trim(),
         section: String(q.section || '').trim(),
-        solImg: q.solImg ? String(q.solImg) : ''
+        solImg: q.solImg ? String(q.solImg) : '',
+        solution: q.solution ? String(q.solution) : (q.explanation ? String(q.explanation) : '')
       };
     }
   }
@@ -348,12 +353,15 @@ function extractSingleQuestionDetail(htmlContent, qNum) {
     options: Array.isArray(target.options) ? target.options : [],
     qImg: target.qImg || null,
     solImg: target.solImg || null,
+    solution: target.solution || target.explanation || null,
     answer: target.answer !== undefined ? String(target.answer).trim() : ''
   };
 }
 
+const STRICT_STRIPPED_Q_PROPS = ['answer', 'solImg', 'solution', 'sol', 'explanation', 'hint', 'solutionText'];
+
 /**
- * Strip official answers and inline solution images inside QUESTIONS array before serving HTML in strict exam mode.
+ * Strip official answers and inline solutions inside QUESTIONS array before serving HTML in strict exam mode.
  */
 function stripAnswersFromHtml(htmlContent) {
   const bounds = findQuestionsArrayBounds(htmlContent);
@@ -367,15 +375,16 @@ function stripAnswersFromHtml(htmlContent) {
       const stripped = parsed.map(q => {
         if (!q || typeof q !== 'object') return q;
         const copy = { ...q };
-        if ('answer' in copy) copy.answer = '';
-        if ('solImg' in copy) copy.solImg = '';
+        for (const prop of STRICT_STRIPPED_Q_PROPS) {
+          if (prop in copy) copy[prop] = '';
+        }
         return copy;
       });
       return htmlContent.slice(0, bounds.openIdx) + JSON.stringify(stripped) + htmlContent.slice(bounds.closeIdx + 1);
     }
   } catch (e) {}
 
-  const masked = maskPropsInArrayLiteral(slice, ['answer', 'solImg']);
+  const masked = maskPropsInArrayLiteral(slice, STRICT_STRIPPED_Q_PROPS);
   return htmlContent.slice(0, bounds.openIdx) + masked + htmlContent.slice(bounds.closeIdx + 1);
 }
 
@@ -459,6 +468,7 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
 
   const flatKey = {};
   const solImgMap = {};
+  const solutionMap = {};
   const subjectBuckets = new Map();
   const questionResults = [];
 
@@ -471,6 +481,7 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
     const subject = (typeof meta === 'object' && meta.subject) ? meta.subject : 'General';
     const section = (typeof meta === 'object' && meta.section) ? meta.section : '';
     const solImg = (typeof meta === 'object' && meta && meta.solImg) ? String(meta.solImg) : '';
+    const solution = (typeof meta === 'object' && meta && meta.solution) ? String(meta.solution) : '';
 
     const ov = overrides[String(qNum)];
     const isBonus = ov && ov.action === 'bonus';
@@ -478,6 +489,9 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
     flatKey[qNum] = isBonus ? 'BONUS' : official;
     if (solImg) {
       solImgMap[qNum] = solImg;
+    }
+    if (solution) {
+      solutionMap[qNum] = solution;
     }
 
     const isNum = isNumericalQuestionType(qType, section);
@@ -584,6 +598,7 @@ function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, k
     totalQuestions: keys.length,
     answerKey: flatKey,
     solImgMap,
+    solutionMap,
     markingScheme: scheme,
     keyOverrides: overrides,
     subjectStats,

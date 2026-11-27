@@ -790,6 +790,7 @@ const firebaseStore = {
     if (!rtdb || !eKey || !bookmark || !bookmark.id) return;
     await rtdb.ref(`cbt/bookmarks/${eKey}/${safeKey(bookmark.id)}`).set({
       ...bookmark,
+      errorTag: String(bookmark.errorTag || ''),
       user_email: String(email).trim().toLowerCase(),
       updatedAt: new Date().toISOString()
     });
@@ -803,7 +804,9 @@ const firebaseStore = {
       const snap = await rtdb.ref(`cbt/bookmarks/${eKey}`).once('value');
       const val = snap.val();
       if (!val) return [];
-      return Object.values(val).sort((a, b) => new Date(b.createdAt || b.updatedAt || 0) - new Date(a.createdAt || a.updatedAt || 0));
+      return Object.values(val)
+        .map(b => ({ ...b, errorTag: b.errorTag || '' }))
+        .sort((a, b) => new Date(b.createdAt || b.updatedAt || 0) - new Date(a.createdAt || a.updatedAt || 0));
     } catch (e) {
       return [];
     }
