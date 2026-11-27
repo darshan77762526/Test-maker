@@ -68,6 +68,7 @@ async function initDatabase() {
       password_hash TEXT NOT NULL,
       role TEXT DEFAULT 'STUDENT',
       disabled INTEGER DEFAULT 0,
+      batch TEXT DEFAULT '',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -99,6 +100,10 @@ async function initDatabase() {
       subjects TEXT DEFAULT '[]',
       hide_results_student INTEGER DEFAULT 0,
       allow_retake INTEGER DEFAULT 1,
+      marking_scheme TEXT,
+      key_overrides TEXT,
+      target_batches TEXT DEFAULT '[]',
+      tab_switch_limit INTEGER DEFAULT 0,
       is_active INTEGER DEFAULT 1,
       window_start DATETIME,
       window_end DATETIME,
@@ -120,10 +125,38 @@ async function initDatabase() {
       answers_json TEXT,
       proctoring_photos TEXT,
       violations_json TEXT,
+      subject_stats_json TEXT,
       device_info TEXT,
       submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY(test_id) REFERENCES tests(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS exam_drafts (
+      draft_key TEXT PRIMARY KEY,
+      user_email TEXT NOT NULL,
+      test_id TEXT NOT NULL,
+      answers_json TEXT,
+      current_idx INTEGER DEFAULT 0,
+      remaining_sec INTEGER,
+      violations_json TEXT,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS bookmarks (
+      id TEXT PRIMARY KEY,
+      user_email TEXT NOT NULL,
+      test_id TEXT NOT NULL,
+      test_title TEXT,
+      q_num TEXT NOT NULL,
+      subject TEXT,
+      q_type TEXT,
+      q_text TEXT,
+      options_json TEXT,
+      user_response TEXT,
+      official_answer TEXT,
+      note TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS system_config (
@@ -145,11 +178,17 @@ async function initDatabase() {
 
   // Safe table migrations for existing databases
   await query.exec(`ALTER TABLE users ADD COLUMN disabled INTEGER DEFAULT 0`).catch(() => {});
+  await query.exec(`ALTER TABLE users ADD COLUMN batch TEXT DEFAULT ''`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN window_start DATETIME`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN window_end DATETIME`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN allow_retake INTEGER DEFAULT 1`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN marking_scheme TEXT`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN key_overrides TEXT`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN target_batches TEXT DEFAULT '[]'`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN tab_switch_limit INTEGER DEFAULT 0`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN proctoring_photos TEXT`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN violations_json TEXT`).catch(() => {});
+  await query.exec(`ALTER TABLE submissions ADD COLUMN subject_stats_json TEXT`).catch(() => {});
 
   // Seed administrator if configured in environment
   const adminEmail = process.env.ADMIN_EMAIL ? process.env.ADMIN_EMAIL.toLowerCase().trim() : null;

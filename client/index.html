@@ -143,6 +143,19 @@
             </div>
           </div>
 
+          <div>
+            <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Batch / Classroom (Optional)</label>
+            <select id="reg-batch" class="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 rounded-lg text-sm text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600 transition">
+              <option value="">All / General</option>
+              <option value="11th">Class 11</option>
+              <option value="12th">Class 12</option>
+              <option value="Dropper">Dropper Batch</option>
+              <option value="Target A">Target Batch A</option>
+              <option value="Target B">Target Batch B</option>
+            </select>
+            <p class="text-[11px] text-slate-500 mt-1">Select your batch if your institute assigns batch-specific papers.</p>
+          </div>
+
           <button type="submit" id="btn-submit-register" class="w-full py-3 mt-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow transition flex items-center justify-center gap-2">
             <span>Register & Continue</span>
             <i class="fa-solid fa-user-plus"></i>
@@ -181,7 +194,10 @@
           <i class="fa-solid fa-file-lines mr-1.5"></i> Available CBT Papers
         </button>
         <button class="student-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="student-tab-history">
-          <i class="fa-solid fa-clock-rotate-left mr-1.5"></i> My Attempt History & Detailed Analysis
+          <i class="fa-solid fa-clock-rotate-left mr-1.5"></i> My Attempt History &amp; Detailed Analysis
+        </button>
+        <button class="student-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="student-tab-bookmarks">
+          <i class="fa-solid fa-bookmark mr-1.5 text-amber-500"></i> Mistake Notebook
         </button>
       </div>
 
@@ -228,6 +244,34 @@
                 <!-- Dynamically populated -->
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: MISTAKE NOTEBOOK & BOOKMARKS -->
+      <div id="student-tab-bookmarks" class="student-tab-content hidden space-y-4">
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 class="font-bold text-sm text-slate-800">Personal Mistake Notebook &amp; Bookmarked Questions</h3>
+              <p class="text-xs text-slate-500">Saved difficult and wrong questions from your past attempts for focused revision</p>
+            </div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <select id="bm-subject-filter" class="px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-700 font-semibold">
+                <option value="">All Subjects</option>
+              </select>
+              <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 px-2.5 py-1.5 rounded-lg cursor-pointer">
+                <input type="checkbox" id="bm-wrong-only" class="accent-red-600" />
+                <span>Incorrect Only</span>
+              </label>
+              <button id="btn-refresh-bookmarks" class="text-xs bg-white border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg font-semibold text-slate-700 shadow-sm flex items-center gap-1.5">
+                <i class="fa-solid fa-arrows-rotate"></i>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+          <div id="student-bookmarks-list" class="p-4 space-y-3">
+            <!-- Dynamically populated -->
           </div>
         </div>
       </div>
@@ -433,6 +477,49 @@
               </div>
             </div>
 
+            <!-- Marking Scheme Template, Batch Targeting & Tab-Switch Strictness -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+                <label class="text-xs font-bold text-slate-800 uppercase tracking-wider block">Marking Scheme</label>
+                <select id="upload-marking-template" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800">
+                  <option value="jee_main">JEE Main Default (+4 / -1)</option>
+                  <option value="jee_main_no_neg_num">JEE Numerical Safe (MCQ +4/-1, Num +4/0)</option>
+                  <option value="neet">NEET Pattern (+4 / -1)</option>
+                  <option value="no_negative">Practice — No Negative (+4 / 0)</option>
+                  <option value="custom">Custom Marking Rules...</option>
+                </select>
+                <div id="upload-custom-marking-box" class="hidden grid grid-cols-2 gap-2 pt-1 text-[11px]">
+                  <label class="block"><span class="text-slate-600 font-semibold">MCQ +Marks</span><input type="number" id="up-mcq-pos" value="4" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+                  <label class="block"><span class="text-slate-600 font-semibold">MCQ -Neg</span><input type="number" id="up-mcq-neg" value="-1" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+                  <label class="block"><span class="text-slate-600 font-semibold">Num +Marks</span><input type="number" id="up-num-pos" value="4" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+                  <label class="block"><span class="text-slate-600 font-semibold">Num -Neg</span><input type="number" id="up-num-neg" value="-1" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+                </div>
+              </div>
+
+              <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+                <label class="text-xs font-bold text-slate-800 uppercase tracking-wider block">Tab-Switch Strictness</label>
+                <select id="upload-tab-limit" class="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-semibold text-slate-800">
+                  <option value="0">Log Only (No Auto-Submit)</option>
+                  <option value="2">Strict: Auto-Submit on 2nd Switch</option>
+                  <option value="3">Moderate: Auto-Submit on 3rd Switch</option>
+                  <option value="5">Lenient: Auto-Submit on 5th Switch</option>
+                </select>
+                <p class="text-[10px] text-slate-500">Warns on earlier switches; auto-submits when threshold hits.</p>
+              </div>
+            </div>
+
+            <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+              <label class="text-xs font-bold text-slate-800 uppercase tracking-wider block">Target Batches (Leave Unchecked for All Students)</label>
+              <div class="flex flex-wrap gap-3 text-xs font-semibold text-slate-700">
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="uploadBatchChk" value="11th" class="accent-sky-600" /> Class 11</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="uploadBatchChk" value="12th" class="accent-sky-600" /> Class 12</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="uploadBatchChk" value="Dropper" class="accent-sky-600" /> Dropper</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="uploadBatchChk" value="Target A" class="accent-sky-600" /> Target A</label>
+                <label class="inline-flex items-center gap-1.5 cursor-pointer"><input type="checkbox" name="uploadBatchChk" value="Target B" class="accent-sky-600" /> Target B</label>
+              </div>
+              <input type="text" id="upload-custom-batches" placeholder="Optional extra batch tags (comma-separated)" class="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 mt-1" />
+            </div>
+
             <div id="upload-progress-box" class="hidden bg-sky-50 border border-sky-200 rounded-lg p-3 space-y-1.5">
               <div class="flex items-center justify-between text-xs font-bold text-sky-900">
                 <span id="upload-progress-label">Preparing upload...</span>
@@ -537,6 +624,7 @@
               <thead class="bg-slate-100 text-slate-600 uppercase tracking-wider font-bold">
                 <tr>
                   <th class="py-3 px-4">Candidate</th>
+                  <th class="py-3 px-4 text-center">Batch</th>
                   <th class="py-3 px-4 text-center">Attempts</th>
                   <th class="py-3 px-4 text-center">Status</th>
                   <th class="py-3 px-4">Enrolled</th>
@@ -703,11 +791,127 @@
           <span class="font-bold text-slate-700">Allow Candidate Retakes</span>
           <input type="checkbox" id="edit-test-retake" class="w-4 h-4 accent-sky-600" />
         </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Marking Scheme</label>
+            <select id="edit-test-marking-template" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900">
+              <option value="jee_main">JEE Main (+4 / -1)</option>
+              <option value="jee_main_no_neg_num">JEE Num Safe (+4/-1, Num +4/0)</option>
+              <option value="neet">NEET Pattern (+4 / -1)</option>
+              <option value="no_negative">No Negative (+4 / 0)</option>
+              <option value="custom">Custom Marking...</option>
+            </select>
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Tab-Switch Auto-Submit</label>
+            <select id="edit-test-tab-limit" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900">
+              <option value="0">Log Telemetry Only</option>
+              <option value="2">2nd Switch</option>
+              <option value="3">3rd Switch</option>
+              <option value="5">5th Switch</option>
+            </select>
+          </div>
+        </div>
+        <div id="edit-custom-marking-box" class="hidden grid grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+          <label class="block text-[10px]">MCQ +<input type="number" id="ed-mcq-pos" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+          <label class="block text-[10px]">MCQ -<input type="number" id="ed-mcq-neg" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+          <label class="block text-[10px]">Num +<input type="number" id="ed-num-pos" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+          <label class="block text-[10px]">Num -<input type="number" id="ed-num-neg" step="0.5" class="w-full px-2 py-1 border border-slate-300 rounded bg-white mt-0.5" /></label>
+        </div>
+        <div>
+          <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Target Batches (Comma-separated, blank = All)</label>
+          <input type="text" id="edit-test-batches" placeholder="e.g. 11th, 12th, Dropper (leave blank for All)" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900" />
+        </div>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" id="btn-cancel-edit-test" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-lg">Cancel</button>
           <button type="submit" id="btn-save-edit-test" class="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg">Save Changes</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- ================= ANSWER KEY OVERRIDE & RE-GRADE MODAL ================= -->
+  <div id="modal-key-override" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+      <div class="nta-header text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base" id="keyov-test-title">Answer Key Override &amp; Bonus Re-Grader</h3>
+          <p class="text-xs text-amber-300 font-semibold">Modify official keys or mark dropped questions (+Full Bonus Marks) and re-grade all attempts</p>
+        </div>
+        <button id="btn-close-keyov" class="text-slate-300 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs flex-1">
+        <input type="hidden" id="keyov-test-id" />
+        <div id="keyov-questions-list" class="border border-slate-200 rounded-xl divide-y divide-slate-200">
+          <!-- Populated dynamically -->
+        </div>
+      </div>
+      <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3">
+        <span class="text-[11px] text-slate-500">Re-grading recalculates scores cleanly across SQLite &amp; Firebase submissions.</span>
+        <div class="flex items-center gap-2">
+          <button id="btn-cancel-keyov" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-lg">Cancel</button>
+          <button id="btn-save-regrade" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow">Save Overrides &amp; Re-Grade All</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= STUDENT SUBJECT & TIMING ANALYSIS MODAL ================= -->
+  <div id="modal-student-analysis" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+      <div class="nta-header text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base" id="stu-ana-title">Personal Subject &amp; Pacing Analysis</h3>
+          <p class="text-xs text-sky-300" id="stu-ana-subtitle">Private individual breakdown &bull; Bookmark mistakes for revision</p>
+        </div>
+        <button id="btn-close-stu-ana" class="text-slate-300 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-5 overflow-y-auto space-y-4 text-xs flex-1">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5"><div class="text-[10px] font-bold text-slate-500 uppercase">Score</div><div class="text-base font-extrabold text-slate-900 mt-0.5" id="stu-ana-score">0 / 0</div></div>
+          <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5"><div class="text-[10px] font-bold text-emerald-700 uppercase">Accuracy</div><div class="text-base font-extrabold text-emerald-700 mt-0.5" id="stu-ana-acc">0%</div></div>
+          <div class="bg-sky-50 border border-sky-200 rounded-xl p-2.5"><div class="text-[10px] font-bold text-sky-700 uppercase">C / W / U</div><div class="text-base font-extrabold text-sky-700 mt-0.5" id="stu-ana-cwu">0 / 0 / 0</div></div>
+          <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-2.5"><div class="text-[10px] font-bold text-indigo-700 uppercase">Total Time</div><div class="text-base font-extrabold text-indigo-700 mt-0.5" id="stu-ana-time">0m</div></div>
+        </div>
+        <div>
+          <h4 class="font-bold uppercase tracking-wider text-slate-700 mb-2">Subject-Wise Performance</h4>
+          <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600 uppercase font-bold text-[10px]">
+                <tr><th class="py-2 px-3">Subject</th><th class="py-2 px-3 text-center">Score / Max</th><th class="py-2 px-3 text-center">Accuracy</th><th class="py-2 px-3 text-center">C / W / U</th><th class="py-2 px-3 text-center">Time (Avg/Q)</th></tr>
+              </thead>
+              <tbody id="stu-ana-subject-body" class="divide-y divide-slate-200"></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <h4 class="font-bold uppercase tracking-wider text-slate-700">Question Time &amp; Pacing Audit</h4>
+            <div class="flex flex-wrap gap-1.5" id="stu-ana-filters">
+              <button type="button" data-f="all" class="ana-filter-btn px-2.5 py-1 rounded-full font-bold bg-sky-600 text-white text-[11px]">All</button>
+              <button type="button" data-f="time_trap" class="ana-filter-btn px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-700 text-[11px]">Time Traps</button>
+              <button type="button" data-f="rushed" class="ana-filter-btn px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-700 text-[11px]">Rushed Mistakes</button>
+              <button type="button" data-f="overtime" class="ana-filter-btn px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-700 text-[11px]">Slow Correct</button>
+              <button type="button" data-f="quick_skip" class="ana-filter-btn px-2.5 py-1 rounded-full font-bold bg-slate-100 text-slate-700 text-[11px]">Quick Skips</button>
+            </div>
+          </div>
+          <div id="stu-ana-q-list" class="max-h-64 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-200"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MISTAKE NOTEBOOK QUESTION VIEW MODAL ================= -->
+  <div id="modal-bookmark-question" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+      <div class="nta-header text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base" id="bmq-title">Question Review</h3>
+          <p class="text-xs text-slate-300" id="bmq-meta">Subject • Type</p>
+        </div>
+        <button id="btn-close-bmq" class="text-slate-300 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-6 overflow-y-auto space-y-4 text-xs" id="bmq-body"></div>
     </div>
   </div>
 

@@ -69,6 +69,27 @@ window.AdminModule = {
     });
   },
 
+  readMarkingScheme(prefix) {
+    const tpl = document.getElementById(`${prefix}-marking-template`)?.value || 'jee_main';
+    if (tpl !== 'custom') return { template: tpl };
+    const p = prefix === 'upload-marking' || prefix === 'upload' ? 'up' : 'ed';
+    return {
+      template: 'custom',
+      label: 'Custom Scheme',
+      mcqCorrect: Number(document.getElementById(`${p}-mcq-pos`)?.value ?? 4),
+      mcqWrong: Number(document.getElementById(`${p}-mcq-neg`)?.value ?? -1),
+      numCorrect: Number(document.getElementById(`${p}-num-pos`)?.value ?? 4),
+      numWrong: Number(document.getElementById(`${p}-num-neg`)?.value ?? -1)
+    };
+  },
+
+  readUploadBatches() {
+    const checked = Array.from(document.querySelectorAll('input[name="uploadBatchChk"]:checked')).map(el => el.value);
+    const extraRaw = document.getElementById('upload-custom-batches')?.value || '';
+    const extras = extraRaw.split(',').map(x => x.trim()).filter(Boolean);
+    return Array.from(new Set([...checked, ...extras]));
+  },
+
   bindModal() {
     const closeBtn = document.getElementById('btn-close-result-modal');
     const dismissBtn = document.getElementById('btn-dismiss-modal');
@@ -85,6 +106,19 @@ window.AdminModule = {
       document.getElementById('modal-leaderboard')?.classList.add('hidden');
     });
 
+    const keyOvModal = document.getElementById('modal-key-override');
+    const closeKeyOv = () => keyOvModal?.classList.add('hidden');
+    document.getElementById('btn-close-keyov')?.addEventListener('click', closeKeyOv);
+    document.getElementById('btn-cancel-keyov')?.addEventListener('click', closeKeyOv);
+    document.getElementById('btn-save-regrade')?.addEventListener('click', () => this.submitKeyOverridesRegrade());
+
+    document.getElementById('upload-marking-template')?.addEventListener('change', (e) => {
+      document.getElementById('upload-custom-marking-box')?.classList.toggle('hidden', e.target.value !== 'custom');
+    });
+    document.getElementById('edit-test-marking-template')?.addEventListener('change', (e) => {
+      document.getElementById('edit-custom-marking-box')?.classList.toggle('hidden', e.target.value !== 'custom');
+    });
+
     const editForm = document.getElementById('form-edit-test');
     if (editForm) {
       editForm.addEventListener('submit', async (e) => {
@@ -94,6 +128,10 @@ window.AdminModule = {
         const durationMinutes = document.getElementById('edit-test-duration').value.trim();
         const isActive = document.getElementById('edit-test-active').value === '1';
         const allowRetake = document.getElementById('edit-test-retake').checked;
+        const tabSwitchLimit = Number(document.getElementById('edit-test-tab-limit')?.value || 0);
+        const markingScheme = this.readMarkingScheme('edit-test');
+        const targetBatches = (document.getElementById('edit-test-batches')?.value || '')
+          .split(',').map(x => x.trim()).filter(Boolean);
         const wStartRaw = document.getElementById('edit-test-wstart').value;
         const wEndRaw = document.getElementById('edit-test-wend').value;
         const toIso = (val) => {
@@ -116,6 +154,9 @@ window.AdminModule = {
               durationMinutes,
               isActive,
               allowRetake,
+              markingScheme,
+              targetBatches,
+              tabSwitchLimit,
               windowStart: toIso(wStartRaw),
               windowEnd: toIso(wEndRaw)
             })
@@ -282,6 +323,9 @@ window.AdminModule = {
           const hideResultsStudent = hideResultsRadio ? hideResultsRadio.value : '0';
           const allowRetakeRadio = document.querySelector('input[name="allowRetake"]:checked');
           const allowRetake = allowRetakeRadio ? allowRetakeRadio.value : '1';
+          const markingScheme = this.readMarkingScheme('upload');
+          const targetBatches = this.readUploadBatches();
+          const tabSwitchLimit = Number(document.getElementById('upload-tab-limit')?.value || 0);
 
           const toIsoUtc = (val) => {
             if (!val) return null;
@@ -292,6 +336,19 @@ window.AdminModule = {
           const wEnd = document.getElementById('upload-window-end')?.value;
           const windowStart = wStart ? toIsoUtc(wStart) : null;
           const windowEnd = wEnd ? toIsoUtc(wEnd) : null;
+
+          const baseMeta = {
+            fileName: file.name,
+            title,
+            durationMinutes: durationRaw,
+            hideResultsStudent,
+            allowRetake,
+            markingScheme,
+            targetBatches,
+            tabSwitchLimit,
+            windowStart,
+            windowEnd
+          };
 
           const headers = {
             'Authorization': 'Bearer ' + authToken,
@@ -306,16 +363,7 @@ window.AdminModule = {
             const res = await fetch('/api/admin/upload', {
               method: 'POST',
               headers,
-              body: JSON.stringify({
-                fileName: file.name,
-                htmlContent,
-                title,
-                durationMinutes: durationRaw,
-                hideResultsStudent,
-                allowRetake,
-                windowStart,
-                windowEnd
-              })
+              body: JSON.stringify({ ...baseMeta, htmlContent })
             });
             resultData = await App.safeJson(res);
             if (!res.ok) throw new Error(resultData.error || 'Failed to upload test file');
@@ -328,16 +376,7 @@ window.AdminModule = {
               const res = await fetch('/api/admin/upload', {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({
-                  fileName: file.name,
-                  gzipBase64: gzB64,
-                  title,
-                  durationMinutes: durationRaw,
-                  hideResultsStudent,
-                  allowRetake,
-                  windowStart,
-                  windowEnd
-                })
+                body: JSON.stringify({ ...baseMeta, gzipBase64: gzB64 })
               });
               resultData = await App.safeJson(res);
               if (!res.ok) throw new Error(resultData.error || 'Failed to upload compressed test file');
@@ -369,18 +408,7 @@ window.AdminModule = {
               const finRes = await fetch('/api/admin/upload/finalize', {
                 method: 'POST',
                 headers,
-                body: JSON.stringify({
-                  uploadId,
-                  totalChunks,
-                  isGzipBase64,
-                  fileName: file.name,
-                  title,
-                  durationMinutes: durationRaw,
-                  hideResultsStudent,
-                  allowRetake,
-                  windowStart,
-                  windowEnd
-                })
+                body: JSON.stringify({ ...baseMeta, uploadId, totalChunks, isGzipBase64 })
               });
               resultData = await App.safeJson(finRes);
               if (!finRes.ok) throw new Error(resultData.error || 'Failed to finalize test upload');
@@ -758,6 +786,9 @@ window.AdminModule = {
         const retakeChip = t.allowRetake === false
           ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px]">1 Attempt</span>`
           : `<span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[10px]">Retake On</span>`;
+        const batchChip = (t.targetBatches && t.targetBatches.length > 0)
+          ? `<span class="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 font-bold text-[10px]">${t.targetBatches.join(', ')}</span>`
+          : `<span class="px-2 py-0.5 rounded bg-slate-50 text-slate-500 border border-slate-200 text-[10px]">All Batches</span>`;
 
         let windowBadge = '<span class="text-slate-400">Anytime</span>';
         if (t.windowStart || t.windowEnd) {
@@ -774,7 +805,7 @@ window.AdminModule = {
             </td>
             <td class="py-3 px-4">
               <div class="font-bold text-slate-900">${t.title}</div>
-              <div class="text-[11px] text-slate-500 mt-0.5">${windowBadge}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5 flex flex-wrap gap-1.5 items-center">${windowBadge} ${batchChip}</div>
             </td>
             <td class="py-3 px-4 text-center font-medium">${t.totalQuestions} Qs</td>
             <td class="py-3 px-4 text-center font-medium">${t.durationMinutes}m</td>
@@ -786,6 +817,9 @@ window.AdminModule = {
             <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
               <button onclick="AdminModule.openLeaderboardModal('${t.id}')" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition">
                 Leaderboard
+              </button>
+              <button onclick="AdminModule.openKeyOverrideModal('${t.id}')" class="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-[11px] rounded transition">
+                Key / Bonus
               </button>
               <button onclick="AdminModule.openEditTestModal('${t.id}')" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] rounded transition">
                 Edit
@@ -822,7 +856,109 @@ window.AdminModule = {
     document.getElementById('edit-test-retake').checked = test.allowRetake !== false;
     document.getElementById('edit-test-wstart').value = toLocalInput(test.windowStart);
     document.getElementById('edit-test-wend').value = toLocalInput(test.windowEnd);
+    document.getElementById('edit-test-batches').value = (test.targetBatches || []).join(', ');
+    document.getElementById('edit-test-tab-limit').value = String(test.tabSwitchLimit || 0);
+
+    const ms = test.markingScheme || { template: 'jee_main' };
+    const tplEl = document.getElementById('edit-test-marking-template');
+    if (tplEl) tplEl.value = ms.template || 'jee_main';
+    document.getElementById('edit-custom-marking-box')?.classList.toggle('hidden', ms.template !== 'custom');
+    if (ms.mcqCorrect !== undefined) document.getElementById('ed-mcq-pos').value = ms.mcqCorrect;
+    if (ms.mcqWrong !== undefined) document.getElementById('ed-mcq-neg').value = ms.mcqWrong;
+    if (ms.numCorrect !== undefined) document.getElementById('ed-num-pos').value = ms.numCorrect;
+    if (ms.numWrong !== undefined) document.getElementById('ed-num-neg').value = ms.numWrong;
+
     document.getElementById('modal-edit-test')?.classList.remove('hidden');
+  },
+
+  async openKeyOverrideModal(testId) {
+    const modal = document.getElementById('modal-key-override');
+    const listEl = document.getElementById('keyov-questions-list');
+    if (!modal || !listEl) return;
+    document.getElementById('keyov-test-id').value = testId;
+    listEl.innerHTML = `<div class="py-8 text-center text-slate-400"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Loading questions &amp; official keys...</div>`;
+    modal.classList.remove('hidden');
+
+    try {
+      const res = await fetch(`/api/admin/tests/${testId}/answer-key`, {
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load answer keys');
+
+      document.getElementById('keyov-test-title').innerText = `Key Override & Re-Grader — ${data.test.title}`;
+      const overrides = data.keyOverrides || {};
+      const questions = data.questions || [];
+      if (questions.length === 0) {
+        listEl.innerHTML = `<div class="p-6 text-center text-slate-400">No structured QUESTIONS array found in this HTML paper.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = questions.map(q => {
+        const ov = overrides[String(q.num)] || null;
+        const action = ov ? ov.action : 'default';
+        const val = ov && ov.answer ? ov.answer : '';
+        return `
+          <div class="p-3 flex flex-wrap items-center justify-between gap-3 keyov-row" data-qnum="${q.num}">
+            <div class="flex-1 min-w-[240px]">
+              <div class="flex items-center gap-2">
+                <span class="font-extrabold text-slate-900">Q.${q.num}</span>
+                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 font-semibold text-[10px]">${q.subject}</span>
+                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">${q.type}</span>
+                <span class="font-mono text-[11px] text-emerald-700">Base Key: <strong>${q.officialAnswer || '--'}</strong></span>
+              </div>
+              <div class="text-[11px] text-slate-500 mt-1 line-clamp-1">${q.text || '(Image / Diagram question)'}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <select class="keyov-action px-2 py-1 border border-slate-300 rounded bg-white font-semibold">
+                <option value="default" ${action === 'default' ? 'selected' : ''}>Keep Base Key</option>
+                <option value="override" ${action === 'override' ? 'selected' : ''}>Override Key</option>
+                <option value="bonus" ${action === 'bonus' ? 'selected' : ''}>Drop / Full Bonus</option>
+              </select>
+              <input type="text" placeholder="New Key" value="${val}" class="keyov-val w-24 px-2 py-1 border border-slate-300 rounded font-mono bg-white" />
+            </div>
+          </div>
+        `;
+      }).join('');
+    } catch (err) {
+      listEl.innerHTML = `<div class="p-6 text-center text-red-500">${err.message}</div>`;
+    }
+  },
+
+  async submitKeyOverridesRegrade() {
+    const testId = document.getElementById('keyov-test-id')?.value;
+    if (!testId) return;
+    const keyOverrides = {};
+    document.querySelectorAll('#keyov-questions-list .keyov-row').forEach(row => {
+      const qNum = row.getAttribute('data-qnum');
+      const action = row.querySelector('.keyov-action')?.value || 'default';
+      const val = (row.querySelector('.keyov-val')?.value || '').trim();
+      if (action === 'bonus') {
+        keyOverrides[qNum] = { action: 'bonus', answer: '' };
+      } else if (action === 'override' && val !== '') {
+        keyOverrides[qNum] = { action: 'override', answer: val };
+      }
+    });
+
+    const btn = document.getElementById('btn-save-regrade');
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/admin/tests/${testId}/regrade`, {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + App.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keyOverrides })
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Re-grade failed');
+      App.toast(data.message, 'success');
+      document.getElementById('modal-key-override')?.classList.add('hidden');
+      this.loadTests();
+      this.loadResults();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
   },
 
   async openLeaderboardModal(testId) {
@@ -889,10 +1025,10 @@ window.AdminModule = {
     if (!tbody) return;
     const q = filter.trim().toLowerCase();
     const list = (this.studentsCache || []).filter(s =>
-      !q || s.name.toLowerCase().includes(q) || s.email.toLowerCase().includes(q)
+      !q || s.name.toLowerCase().includes(q) || s.email.toLowerCase().includes(q) || (s.batch || '').toLowerCase().includes(q)
     );
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-slate-400">No matching candidates found.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="text-center py-8 text-slate-400">No matching candidates found.</td></tr>`;
       return;
     }
     tbody.innerHTML = list.map(s => {
@@ -900,16 +1036,21 @@ window.AdminModule = {
       const badge = s.disabled
         ? `<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold text-[10px]">Disabled</span>`
         : `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">Active</span>`;
+      const batchBadge = s.batch
+        ? `<span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-bold text-[10px]">${s.batch}</span>`
+        : `<span class="text-slate-400 text-[10px]">General</span>`;
       return `
         <tr class="hover:bg-slate-50">
           <td class="py-3 px-4">
             <div class="font-bold text-slate-900">${s.name}</div>
             <div class="text-[11px] text-slate-500">${s.email}</div>
           </td>
+          <td class="py-3 px-4 text-center">${batchBadge}</td>
           <td class="py-3 px-4 text-center font-bold text-slate-700">${s.attemptsCount || 0}</td>
           <td class="py-3 px-4 text-center">${badge}</td>
           <td class="py-3 px-4 text-slate-500 text-[11px]">${s.createdAt ? new Date(s.createdAt).toLocaleDateString() : '--'}</td>
           <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+            <button onclick="AdminModule.setStudentBatch('${encEmail}', '${(s.batch || '').replace(/'/g, '')}')" class="px-2 py-1 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-bold text-[11px] rounded">Batch</button>
             <button onclick="AdminModule.resetStudentPassword('${encEmail}')" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Reset Pass</button>
             <button onclick="AdminModule.toggleStudentStatus('${encEmail}', ${!s.disabled})" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">${s.disabled ? 'Enable' : 'Disable'}</button>
             <button onclick="AdminModule.deleteStudent('${encEmail}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
@@ -917,6 +1058,25 @@ window.AdminModule = {
         </tr>
       `;
     }).join('');
+  },
+
+  async setStudentBatch(encEmail, currentBatch = '') {
+    const email = decodeURIComponent(encEmail);
+    const nextBatch = prompt(`Set Batch for ${email} (e.g. 11th, 12th, Dropper — leave blank for General):`, currentBatch);
+    if (nextBatch === null) return;
+    try {
+      const res = await fetch(`/api/admin/students/${encEmail}/batch`, {
+        method: 'PATCH',
+        headers: { 'Authorization': 'Bearer ' + App.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ batch: nextBatch.trim() })
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error);
+      App.toast(data.message, 'success');
+      this.loadStudents();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
   },
 
   async resetStudentPassword(encEmail) {

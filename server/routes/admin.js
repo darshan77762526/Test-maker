@@ -8,21 +8,23 @@ const multer = require('multer');
 const { query } = require('../db');
 const { authenticate, requireAdmin } = require('../middleware/auth');
 const { parseCbtHtml } = require('../utils/htmlParser');
-const { extractAnswerKeyMap } = require('../utils/answerKeyEngine');
+const {
+  extractAnswerKeyMap,
+  extractQuestionMetaList,
+  resolveMarkingScheme,
+  normalizeKeyOverrides,
+  gradeSubmission
+} = require('../utils/answerKeyEngine');
+const {
+  uploadDir,
+  parseTargetBatches,
+  loadTestHtml,
+  loadTestGradingContext
+} = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
 
 // Apply admin guard across all admin endpoints
 router.use(authenticate, requireAdmin);
-
-const isVercel = !!process.env.VERCEL;
-const envUploadDir = process.env.UPLOAD_DIR;
-const uploadDir = isVercel
-  ? (envUploadDir && envUploadDir.startsWith('/tmp') ? envUploadDir : '/tmp/uploads')
-  : (envUploadDir || path.join(__dirname, '..', 'uploads'));
-
-if (!fs.existsSync(uploadDir)) {
-  try { fs.mkdirSync(uploadDir, { recursive: true }); } catch (e) {}
-}
 
 // Memory storage avoids ephemeral disk ENOENT/EROFS failures on serverless containers
 const upload = multer({
@@ -104,6 +106,9 @@ async function publishParsedTest({
   testCodeOverride = '',
   hideResultsStudent = '0',
   allowRetake = '1',
+  markingScheme = null,
+  targetBatches = [],
+  tabSwitchLimit = 0,
   windowStartRaw = null,
   windowEndRaw = null
 }) {
@@ -126,6 +131,9 @@ async function publishParsedTest({
   const durationMinutes = parseInt(durationOverride, 10) || parsed.durationMinutes;
   const hideResults = parseBinaryFlag(hideResultsStudent, 0);
   const retakeFlag = parseBinaryFlag(allowRetake, 1);
+  const resolvedScheme = resolveMarkingScheme(markingScheme);
+  const cleanBatches = parseTargetBatches(targetBatches);
+  const switchLimit = Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0));
   const windowStart = normalizeWindowDate(windowStartRaw);
   const windowEnd = normalizeWindowDate(windowEndRaw);
 
@@ -145,8 +153,8 @@ async function publishParsedTest({
 
   await query.run(
     `INSERT OR REPLACE INTO tests 
-     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, window_start, window_end, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, tab_switch_limit, window_start, window_end, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     [
       testId,
       testCode,
@@ -158,6 +166,10 @@ async function publishParsedTest({
       JSON.stringify(parsed.subjects),
       hideResults,
       retakeFlag,
+      JSON.stringify(resolvedScheme),
+      '{}',
+      JSON.stringify(cleanBatches),
+      switchLimit,
       windowStart,
       windowEnd
     ]
@@ -175,6 +187,10 @@ async function publishParsedTest({
       subjects: parsed.subjects,
       hide_results_student: hideResults,
       allow_retake: retakeFlag,
+      marking_scheme: resolvedScheme,
+      key_overrides: {},
+      target_batches: cleanBatches,
+      tab_switch_limit: switchLimit,
       window_start: windowStart,
       window_end: windowEnd,
       is_active: 1,
@@ -193,6 +209,9 @@ async function publishParsedTest({
     subjects: parsed.subjects,
     hideResultsStudent: hideResults === 1,
     allowRetake: retakeFlag === 1,
+    markingScheme: resolvedScheme,
+    targetBatches: cleanBatches,
+    tabSwitchLimit: switchLimit,
     windowStart,
     windowEnd
   };
@@ -409,6 +428,9 @@ router.post('/upload', singleUploadMiddleware, async (req, res) => {
       testCodeOverride: req.body.testCode,
       hideResultsStudent: req.body.hideResultsStudent,
       allowRetake: req.body.allowRetake,
+      markingScheme: req.body.markingScheme,
+      targetBatches: req.body.targetBatches,
+      tabSwitchLimit: req.body.tabSwitchLimit,
       windowStartRaw: req.body.windowStart,
       windowEndRaw: req.body.windowEnd
     });
@@ -466,6 +488,9 @@ router.post('/upload/finalize', async (req, res) => {
     testCode,
     hideResultsStudent,
     allowRetake,
+    markingScheme,
+    targetBatches,
+    tabSwitchLimit,
     windowStart,
     windowEnd
   } = req.body || {};
@@ -509,6 +534,9 @@ router.post('/upload/finalize', async (req, res) => {
       testCodeOverride: testCode,
       hideResultsStudent,
       allowRetake,
+      markingScheme,
+      targetBatches,
+      tabSwitchLimit,
       windowStartRaw: windowStart,
       windowEndRaw: windowEnd
     });
@@ -569,8 +597,8 @@ router.get('/tests', async (req, res) => {
               const fName = fbt.file_name || `test_${fbt.id}.html`;
               await query.run(
                 `INSERT OR REPLACE INTO tests 
-                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, window_start, window_end, is_active)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, marking_scheme, key_overrides, target_batches, tab_switch_limit, window_start, window_end, is_active)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   fbt.id,
                   fbt.test_code,
@@ -582,6 +610,10 @@ router.get('/tests', async (req, res) => {
                   typeof fbt.subjects === 'string' ? fbt.subjects : JSON.stringify(fbt.subjects || []),
                   fbt.hide_results_student ? 1 : 0,
                   fbt.allow_retake === 0 ? 0 : 1,
+                  fbt.marking_scheme ? (typeof fbt.marking_scheme === 'string' ? fbt.marking_scheme : JSON.stringify(fbt.marking_scheme)) : null,
+                  fbt.key_overrides ? (typeof fbt.key_overrides === 'string' ? fbt.key_overrides : JSON.stringify(fbt.key_overrides)) : '{}',
+                  JSON.stringify(parseTargetBatches(fbt.target_batches)),
+                  Number(fbt.tab_switch_limit) || 0,
                   fbt.window_start || null,
                   fbt.window_end || null,
                   fbt.is_active === 0 ? 0 : 1
@@ -598,6 +630,10 @@ router.get('/tests', async (req, res) => {
                 subjects: fbt.subjects,
                 hide_results_student: fbt.hide_results_student ? 1 : 0,
                 allow_retake: fbt.allow_retake === 0 ? 0 : 1,
+                marking_scheme: fbt.marking_scheme || null,
+                key_overrides: fbt.key_overrides || null,
+                target_batches: fbt.target_batches || [],
+                tab_switch_limit: fbt.tab_switch_limit || 0,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
                 is_active: fbt.is_active === 0 ? 0 : 1,
@@ -608,6 +644,10 @@ router.get('/tests', async (req, res) => {
             } else {
               if (fbt.is_active !== undefined) exists.is_active = fbt.is_active === 0 ? 0 : 1;
               if (fbt.allow_retake !== undefined) exists.allow_retake = fbt.allow_retake === 0 ? 0 : 1;
+              if (fbt.marking_scheme !== undefined) exists.marking_scheme = fbt.marking_scheme;
+              if (fbt.key_overrides !== undefined) exists.key_overrides = fbt.key_overrides;
+              if (fbt.target_batches !== undefined) exists.target_batches = fbt.target_batches;
+              if (fbt.tab_switch_limit !== undefined) exists.tab_switch_limit = fbt.tab_switch_limit;
               if (fbt.duration_minutes) exists.duration_minutes = fbt.duration_minutes;
               if (fbt.title) exists.title = fbt.title;
               if (fbt.window_start !== undefined) exists.window_start = fbt.window_start;
@@ -647,6 +687,10 @@ router.get('/tests', async (req, res) => {
         subjects,
         hideResultsStudent: t.hide_results_student === 1,
         allowRetake: t.allow_retake !== 0,
+        markingScheme: resolveMarkingScheme(t.marking_scheme),
+        keyOverrides: normalizeKeyOverrides(t.key_overrides),
+        targetBatches: parseTargetBatches(t.target_batches),
+        tabSwitchLimit: Number(t.tab_switch_limit) || 0,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
         isActive: t.is_active !== 0,
@@ -730,13 +774,156 @@ router.get('/tests/:id/leaderboard', async (req, res) => {
 });
 
 /**
+ * GET /api/admin/tests/:id/answer-key
+ * List parsed questions, official keys, marking scheme, and overrides for Admin Key Editor
+ */
+router.get('/tests/:id/answer-key', async (req, res) => {
+  try {
+    const testId = req.params.id;
+    let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(testId);
+    }
+    if (!test) return res.status(404).json({ error: 'Test not found' });
+
+    const html = await loadTestHtml(test);
+    const questions = html ? extractQuestionMetaList(html) : [];
+    const markingScheme = resolveMarkingScheme(test.marking_scheme);
+    const keyOverrides = normalizeKeyOverrides(test.key_overrides);
+
+    return res.json({
+      test: { id: test.id, title: test.title, testCode: test.test_code },
+      markingScheme,
+      keyOverrides,
+      questions
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to load test answer key' });
+  }
+});
+
+/**
+ * POST /api/admin/tests/:id/regrade
+ * Save Answer Key Overrides / Bonus Drops and Custom Marking Scheme, then re-grade all submissions
+ */
+router.post('/tests/:id/regrade', async (req, res) => {
+  try {
+    const testId = req.params.id;
+    let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(testId);
+    }
+    if (!test) return res.status(404).json({ error: 'Test not found' });
+
+    const { keyOverrides: rawOverrides, markingScheme: rawScheme } = req.body || {};
+    const finalOverrides = rawOverrides !== undefined ? normalizeKeyOverrides(rawOverrides) : normalizeKeyOverrides(test.key_overrides);
+    const finalScheme = rawScheme !== undefined ? resolveMarkingScheme(rawScheme) : resolveMarkingScheme(test.marking_scheme);
+
+    const ovStr = JSON.stringify(finalOverrides);
+    const schemeStr = JSON.stringify(finalScheme);
+
+    await query.run(
+      `UPDATE tests SET key_overrides = ?, marking_scheme = ? WHERE id = ?`,
+      [ovStr, schemeStr, test.id]
+    ).catch(() => {});
+
+    if (firebaseStore.isAvailable()) {
+      const rtdb = firebaseStore.getDb();
+      if (rtdb) {
+        await rtdb.ref(`cbt/tests/${test.id}`).update({
+          key_overrides: finalOverrides,
+          marking_scheme: finalScheme,
+          updatedAt: new Date().toISOString()
+        });
+        await firebaseStore.getTests(true);
+      }
+    }
+
+    const { answerKeyMap } = await loadTestGradingContext(test, test.id);
+    if (!answerKeyMap || Object.keys(answerKeyMap).length === 0) {
+      return res.status(400).json({ error: 'No answer keys found to re-grade this paper' });
+    }
+
+    const subsMap = new Map();
+    const localSubs = await query.all(`SELECT * FROM submissions WHERE test_id = ?`, [test.id]).catch(() => []);
+    for (const s of localSubs) subsMap.set(String(s.id), s);
+
+    if (firebaseStore.isAvailable()) {
+      const fbAll = await firebaseStore.getSubmissions(null, 2000);
+      for (const s of fbAll) {
+        const matches = String(s.test_id) === String(test.id) ||
+          (test.test_code && s.test_code && String(s.test_code) === String(test.test_code));
+        if (matches && !subsMap.has(String(s.id))) {
+          subsMap.set(String(s.id), s);
+        }
+      }
+    }
+
+    let updatedCount = 0;
+    for (const [subId, sub] of subsMap.entries()) {
+      const graded = gradeSubmission(sub.answers_json, answerKeyMap, finalScheme, finalOverrides);
+      if (!graded) continue;
+
+      await query.run(
+        `UPDATE submissions SET total_score = ?, max_marks = ?, correct_count = ?, incorrect_count = ?, unattempted_count = ?, accuracy_percent = ?, subject_stats_json = ? WHERE id = ?`,
+        [
+          graded.totalScore,
+          graded.maxMarks,
+          graded.correctCount,
+          graded.incorrectCount,
+          graded.unattemptedCount,
+          graded.accuracy,
+          JSON.stringify(graded.subjectStats || []),
+          subId
+        ]
+      ).catch(() => {});
+
+      if (firebaseStore.isAvailable()) {
+        await firebaseStore.updateSubmissionScore(subId, {
+          total_score: graded.totalScore,
+          max_marks: graded.maxMarks,
+          correct_count: graded.correctCount,
+          incorrect_count: graded.incorrectCount,
+          unattempted_count: graded.unattemptedCount,
+          accuracy_percent: graded.accuracy,
+          subject_stats: graded.subjectStats || []
+        });
+      }
+      updatedCount += 1;
+    }
+
+    return res.json({
+      message: `Overrides saved and ${updatedCount} submission(s) re-graded cleanly`,
+      updatedCount,
+      markingScheme: finalScheme,
+      keyOverrides: finalOverrides
+    });
+  } catch (error) {
+    console.error('Regrade error:', error);
+    return res.status(500).json({ error: 'Failed to re-grade submissions' });
+  }
+});
+
+/**
  * PATCH /api/admin/tests/:id
- * Update test settings (window scheduling, active state, retake policy, title, duration)
+ * Update test settings (window, active state, retake policy, marking scheme, batches, tab limit, title, duration)
  */
 router.patch('/tests/:id', async (req, res) => {
   try {
     const testId = req.params.id;
-    const { hideResultsStudent, allowRetake, isActive, title, durationMinutes, windowStart, windowEnd } = req.body;
+    const {
+      hideResultsStudent,
+      allowRetake,
+      isActive,
+      title,
+      durationMinutes,
+      windowStart,
+      windowEnd,
+      markingScheme,
+      keyOverrides,
+      targetBatches,
+      tabSwitchLimit
+    } = req.body;
 
     const updates = [];
     const params = [];
@@ -771,6 +958,22 @@ router.patch('/tests/:id', async (req, res) => {
       updates.push('window_end = ?');
       params.push(normEnd);
     }
+    if (markingScheme !== undefined) {
+      updates.push('marking_scheme = ?');
+      params.push(JSON.stringify(resolveMarkingScheme(markingScheme)));
+    }
+    if (keyOverrides !== undefined) {
+      updates.push('key_overrides = ?');
+      params.push(JSON.stringify(normalizeKeyOverrides(keyOverrides)));
+    }
+    if (targetBatches !== undefined) {
+      updates.push('target_batches = ?');
+      params.push(JSON.stringify(parseTargetBatches(targetBatches)));
+    }
+    if (tabSwitchLimit !== undefined) {
+      updates.push('tab_switch_limit = ?');
+      params.push(Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0)));
+    }
 
     if (updates.length === 0) {
       return res.status(400).json({ error: 'No fields to update' });
@@ -791,6 +994,10 @@ router.patch('/tests/:id', async (req, res) => {
           if (durationMinutes) fbUpdate['duration_minutes'] = parseInt(durationMinutes, 10);
           if (windowStart !== undefined) fbUpdate['window_start'] = normalizeWindowDate(windowStart);
           if (windowEnd !== undefined) fbUpdate['window_end'] = normalizeWindowDate(windowEnd);
+          if (markingScheme !== undefined) fbUpdate['marking_scheme'] = resolveMarkingScheme(markingScheme);
+          if (keyOverrides !== undefined) fbUpdate['key_overrides'] = normalizeKeyOverrides(keyOverrides);
+          if (targetBatches !== undefined) fbUpdate['target_batches'] = parseTargetBatches(targetBatches);
+          if (tabSwitchLimit !== undefined) fbUpdate['tab_switch_limit'] = Math.max(0, Math.min(50, parseInt(tabSwitchLimit, 10) || 0));
           fbUpdate['updatedAt'] = new Date().toISOString();
           await rtdb.ref(`cbt/tests/${testId}`).update(fbUpdate);
           await firebaseStore.getTests(true);
@@ -1157,10 +1364,20 @@ router.get('/export/csv', async (req, res) => {
 router.get('/students', async (req, res) => {
   try {
     const userMap = new Map();
-    const localUsers = await query.all("SELECT id, name, email, role, created_at FROM users WHERE role != 'ADMIN'").catch(() => []);
+    const localUsers = await query.all("SELECT id, name, email, role, disabled, batch, created_at FROM users WHERE role != 'ADMIN'").catch(() => []);
     for (const u of localUsers) {
       const email = String(u.email || '').toLowerCase();
-      if (email) userMap.set(email, { id: u.id, name: u.name, email, role: u.role || 'STUDENT', createdAt: u.created_at, disabled: false });
+      if (email) {
+        userMap.set(email, {
+          id: u.id,
+          name: u.name,
+          email,
+          role: u.role || 'STUDENT',
+          batch: u.batch || '',
+          createdAt: u.created_at,
+          disabled: u.disabled === 1
+        });
+      }
     }
 
     let subs = [];
@@ -1179,6 +1396,7 @@ router.get('/students', async (req, res) => {
             name: fu.name || 'Student',
             email,
             role: fu.role || 'STUDENT',
+            batch: fu.batch || '',
             createdAt: fu.createdAt || null,
             disabled: !!fu.disabled
           });
@@ -1195,6 +1413,23 @@ router.get('/students', async (req, res) => {
     return res.json({ students });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to retrieve student roster' });
+  }
+});
+
+router.patch('/students/:email/batch', async (req, res) => {
+  try {
+    const cleanEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
+    const batch = String(req.body?.batch || '').trim().slice(0, 40);
+    await query.run('UPDATE users SET batch = ? WHERE LOWER(email) = ?', [batch, cleanEmail]).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      const fbUser = await firebaseStore.getUser(cleanEmail);
+      if (fbUser) {
+        await firebaseStore.saveUser({ ...fbUser, batch });
+      }
+    }
+    return res.json({ message: `Updated batch for ${cleanEmail} to ${batch || 'All / General'}`, batch });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to update student batch' });
   }
 });
 

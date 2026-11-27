@@ -3,18 +3,26 @@
  * Manages:
  * - Adaptive session enforcement & live errata broadcast feed
  * - Silent two-point webcam verification (Proceed + Submit only, offscreen)
- * - Anti-malpractice telemetry (tab switches, fullscreen exits, copy attempts)
+ * - Anti-malpractice telemetry & optional configurable tab-switch auto-submit limit
+ * - Mid-exam answer & timer recovery across browser crashes / iPad reloads
  * - Real-exam tools (Calculator, Digital Rough Sheet, Low-time alerts, Keyboard nav)
- * - Secure mid-exam answer key isolation + server-verified grading hydration
+ * - Secure mid-exam answer key isolation + server-verified grading & custom marking hydration
+ * - Personal Subject Analysis + Rewatch Question Bookmarking to Mistake Notebook
  * - Rewatch & retake enforcement
  */
 function createBridgeScript(testId, userToken, userName, pastSubmission = null, meta = {}) {
   const safeTestId = JSON.stringify(String(testId));
   const safeUserToken = JSON.stringify(String(userToken || ''));
+  const safeUserEmail = JSON.stringify(String(meta.userEmail || '').trim().toLowerCase());
   const safeRollNo = String(meta.rollNo || `NTA-${String(testId).slice(-5)}`)
     .replace(/[<>&"']/g, '');
   const safeServerGraded = !!meta.serverGraded;
   const safeAllowRetake = meta.allowRetake !== false;
+  const safeTabSwitchLimit = Math.max(0, Number(meta.tabSwitchLimit) || 0);
+  const safeMarkingScheme = JSON.stringify(meta.markingScheme || {});
+  const safeSavedDraft = meta.savedDraft ? JSON.stringify(meta.savedDraft) : 'null';
+  const safePastSummary = (pastSubmission && pastSubmission.serverSummary) ? JSON.stringify(pastSubmission.serverSummary) : 'null';
+
   const safeUserName = String(userName || 'Candidate')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -150,7 +158,6 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     box-shadow: 0 4px 12px rgba(0,0,0,0.4);
   }
   #cbt-broadcast-banner.warning { background: #d97706; }
-  /* Compact fullscreen prompt if candidate exits fullscreen mid-exam */
   #cbt-fs-banner {
     display: none;
     position: fixed;
@@ -179,7 +186,6 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     cursor: pointer;
     font-size: 11px;
   }
-  /* Slide-over Exam Tools Drawer (Calculator + Rough Pad) */
   #cbt-tools-drawer {
     display: none;
     position: fixed;
@@ -213,7 +219,6 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   #cbt-tools-drawer .cbt-calc-btn:hover { background: #e2e8f0; }
   #cbt-tools-drawer .cbt-calc-op { background: #e0f2fe; border-color: #bae6fd; color: #0369a1; }
   #cbt-tools-drawer .cbt-calc-eq { background: #0284c7; border-color: #0284c7; color: #ffffff; }
-  /* Grading spinner modal */
   #cbt-grading-overlay {
     display: none;
     position: fixed;
@@ -225,6 +230,25 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     justify-content: center;
     color: #ffffff;
     font-family: 'Inter', system-ui, sans-serif;
+  }
+  .cbt-bm-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
+    cursor: pointer;
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    color: #334155;
+    transition: all 0.15s ease;
+  }
+  .cbt-bm-btn.active {
+    background: #fef3c7;
+    border-color: #f59e0b;
+    color: #92400e;
   }
   #btn-start-exam {
     cursor: pointer !important;
@@ -349,20 +373,31 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
 (function() {
   const TEST_ID = ${safeTestId};
   const TOKEN = ${safeUserToken};
+  const USER_EMAIL = ${safeUserEmail};
   const PAST_ANSWERS = ${safePastAnswers};
+  const PAST_SUMMARY = ${safePastSummary};
   const SERVER_GRADED = ${safeServerGraded};
   const ALLOW_RETAKE = ${safeAllowRetake};
+  const TAB_SWITCH_LIMIT = ${safeTabSwitchLimit};
+  const MARKING_SCHEME = ${safeMarkingScheme};
+  const SERVER_DRAFT = ${safeSavedDraft};
+  const DRAFT_LS_KEY = 'cbt_draft_' + TEST_ID + '_' + USER_EMAIL;
+
   let isExamActive = false;
   let isExamSubmitted = false;
   let isSubmissionInProgress = false;
   let hydratedSubmitReady = !SERVER_GRADED;
   let heartbeatTimer = null;
   let lowTimeTimer = null;
+  let localDraftTimer = null;
+  let serverDraftTimer = null;
   let activeStream = null;
   let enteredFullscreen = false;
   let lastFocusPenaltyMs = 0;
   let warned5Min = false;
   let warned1Min = false;
+  let autoTriggeredByTabLimit = false;
+  let bookmarkedSet = new Set();
   const proctoringSnapshots = [];
   const violations = {
     tabSwitches: 0,
@@ -377,6 +412,116 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     document.body.insertBefore(portalStrip, document.body.firstChild);
   }
 
+  function showSyncToast(msg) {
+    const toast = document.getElementById('cbt-toast-sync');
+    if (!toast) return;
+    toast.textContent = msg;
+    toast.style.display = 'block';
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { toast.style.display = 'none'; }, 3800);
+  }
+
+  function showWarnToast(msg) {
+    const el = document.getElementById('cbt-warn-toast');
+    if (!el) return;
+    el.innerText = msg;
+    el.style.display = 'block';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.display = 'none'; }, 4000);
+  }
+
+  // Crash/Reload Recovery Helpers
+  function buildDraftPayload() {
+    try {
+      const st = typeof state !== 'undefined' ? state : window.state;
+      if (!st || !st.answers) return null;
+      return {
+        answers: st.answers,
+        currentIdx: Number(st.currentIdx) || 0,
+        remainingSec: Math.max(0, Number(st.remainingSec) || 0),
+        violations: {
+          tabSwitches: violations.tabSwitches,
+          fullscreenExits: violations.fullscreenExits,
+          copyAttempts: violations.copyAttempts
+        },
+        updatedAt: new Date().toISOString()
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function persistLocalDraftNow() {
+    if (!isExamActive || isExamSubmitted || PAST_ANSWERS) return;
+    const payload = buildDraftPayload();
+    if (!payload) return;
+    try {
+      localStorage.setItem(DRAFT_LS_KEY, JSON.stringify(payload));
+    } catch (e) {}
+  }
+
+  async function syncServerDraftNow(useBeacon = false) {
+    if (!isExamActive || isExamSubmitted || PAST_ANSWERS) return;
+    const payload = buildDraftPayload();
+    if (!payload) return;
+    const bodyStr = JSON.stringify({
+      answersJson: payload.answers,
+      currentIdx: payload.currentIdx,
+      remainingSec: payload.remainingSec,
+      violations: payload.violations
+    });
+    if (useBeacon && navigator.sendBeacon) {
+      try {
+        fetch('/api/tests/' + TEST_ID + '/draft', {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+          body: bodyStr
+        }).catch(() => {});
+        return;
+      } catch (e) {}
+    }
+    try {
+      await fetch('/api/tests/' + TEST_ID + '/draft', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+        body: bodyStr
+      });
+    } catch (e) {}
+  }
+
+  function clearDraftCheckpoints() {
+    try { localStorage.removeItem(DRAFT_LS_KEY); } catch (e) {}
+    if (typeof window.clearSavedProgress === 'function') {
+      try { window.clearSavedProgress(); } catch (e) {}
+    }
+  }
+
+  function pickFreshestRecoveryDraft() {
+    if (PAST_ANSWERS) return null;
+    let lsDraft = null;
+    try {
+      const raw = localStorage.getItem(DRAFT_LS_KEY);
+      if (raw) lsDraft = JSON.parse(raw);
+    } catch (e) {}
+
+    const candidates = [SERVER_DRAFT, lsDraft].filter(d => d && d.answers && Number(d.remainingSec) > 0);
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+    const chosen = candidates[0];
+    if (chosen.updatedAt && (Date.now() - new Date(chosen.updatedAt).getTime() > 24 * 3600 * 1000)) {
+      return null;
+    }
+    return chosen;
+  }
+
+  function startDraftCheckpointing() {
+    if (localDraftTimer) clearInterval(localDraftTimer);
+    if (serverDraftTimer) clearInterval(serverDraftTimer);
+    localDraftTimer = setInterval(persistLocalDraftNow, 4000);
+    serverDraftTimer = setInterval(() => { syncServerDraftNow(false); }, 18000);
+  }
+
   // Update Retake button to request a short-lived launch ticket safely
   const retakeAnchor = document.getElementById('cbt-retake-btn');
   if (retakeAnchor) {
@@ -386,7 +531,12 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     } else {
       retakeAnchor.addEventListener('click', async (e) => {
         e.preventDefault();
+        clearDraftCheckpoints();
         try {
+          await fetch('/api/tests/' + TEST_ID + '/draft', {
+            method: 'DELETE',
+            headers: { 'Authorization': 'Bearer ' + TOKEN }
+          }).catch(() => {});
           const res = await fetch('/api/tests/' + TEST_ID + '/launch-ticket', {
             method: 'POST',
             headers: { 'Authorization': 'Bearer ' + TOKEN }
@@ -402,20 +552,29 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     }
   }
 
-  function showWarnToast(msg) {
-    const el = document.getElementById('cbt-warn-toast');
-    if (!el) return;
-    el.innerText = msg;
-    el.style.display = 'block';
-    clearTimeout(el._t);
-    el._t = setTimeout(() => { el.style.display = 'none'; }, 3500);
-  }
-
   function recordViolation(type, message) {
     if (!isExamActive || isExamSubmitted) return;
-    if (type === 'tab_switch') violations.tabSwitches++;
-    else if (type === 'fullscreen_exit') violations.fullscreenExits++;
-    else if (type === 'copy_attempt') violations.copyAttempts++;
+    if (type === 'tab_switch') {
+      violations.tabSwitches++;
+      persistLocalDraftNow();
+      syncServerDraftNow(true);
+      if (TAB_SWITCH_LIMIT > 0) {
+        if (violations.tabSwitches >= TAB_SWITCH_LIMIT) {
+          if (!autoTriggeredByTabLimit) {
+            autoTriggeredByTabLimit = true;
+            showWarnToast('🚨 Tab switch limit (' + TAB_SWITCH_LIMIT + ') reached — auto-submitting exam now!');
+            setTimeout(() => { handleExamSubmission(); }, 450);
+          }
+          return;
+        }
+        message = '⚠ Tab switch ' + violations.tabSwitches + '/' + TAB_SWITCH_LIMIT + ' — Reaching ' + TAB_SWITCH_LIMIT + ' switches auto-submits exam!';
+      }
+    } else if (type === 'fullscreen_exit') {
+      violations.fullscreenExits++;
+      persistLocalDraftNow();
+    } else if (type === 'copy_attempt') {
+      violations.copyAttempts++;
+    }
 
     if (violations.events.length < 30) {
       violations.events.push({ type, at: new Date().toISOString() });
@@ -437,6 +596,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   document.addEventListener('visibilitychange', () => {
     if (!isExamActive || isExamSubmitted) return;
     if (document.hidden) {
+      persistLocalDraftNow();
+      syncServerDraftNow(true);
       const now = Date.now();
       if (now - lastFocusPenaltyMs > 1200) {
         lastFocusPenaltyMs = now;
@@ -451,6 +612,13 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     if (now - lastFocusPenaltyMs > 1500) {
       lastFocusPenaltyMs = now;
       recordViolation('tab_switch', '⚠ Window focus lost (' + (violations.tabSwitches + 1) + ')');
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    if (isExamActive && !isExamSubmitted) {
+      persistLocalDraftNow();
+      syncServerDraftNow(true);
     }
   });
 
@@ -480,6 +648,14 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         recordViolation('copy_attempt', '⚠ Copying exam content is disabled');
       }
     });
+  });
+
+  // Save draft checkpoint right after candidate interacts during exam
+  document.addEventListener('click', () => {
+    if (isExamActive && !isExamSubmitted) setTimeout(persistLocalDraftNow, 80);
+  });
+  document.addEventListener('input', () => {
+    if (isExamActive && !isExamSubmitted) setTimeout(persistLocalDraftNow, 150);
   });
 
   // Exam Tools (Calculator & Scratchpad) + Keyboard Shortcuts
@@ -552,12 +728,15 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     if (active) {
       ensureExamHeaderControls();
       startLowTimeMonitor();
+      startDraftCheckpointing();
     } else {
       const fsB = document.getElementById('cbt-fs-banner');
       if (fsB) fsB.style.display = 'none';
       const drawer = document.getElementById('cbt-tools-drawer');
       if (drawer) drawer.style.display = 'none';
       if (lowTimeTimer) clearInterval(lowTimeTimer);
+      if (localDraftTimer) clearInterval(localDraftTimer);
+      if (serverDraftTimer) clearInterval(serverDraftTimer);
     }
   }
 
@@ -588,9 +767,11 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       exitBtn.type = 'button';
       exitBtn.className = 'px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition';
       exitBtn.innerText = 'Exit';
-      exitBtn.title = 'Exit back to Student Portal';
-      exitBtn.addEventListener('click', () => {
-        if (isExamSubmitted || confirm('Exit this exam session and return to the dashboard?')) {
+      exitBtn.title = 'Save progress & exit to Student Portal';
+      exitBtn.addEventListener('click', async () => {
+        if (isExamSubmitted || confirm('Save current answers & timer and return to the dashboard?')) {
+          persistLocalDraftNow();
+          await syncServerDraftNow(true);
           isExamSubmitted = true;
           window.location.href = '/#/student';
         }
@@ -627,7 +808,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     if (window.timerHandle) clearInterval(window.timerHandle);
   }
 
-  // Adaptive 10-second heartbeat during active sessions (cuts serverless + RTDB load by ~70%)
+  // Adaptive 10-second heartbeat during active sessions
   async function sendHeartbeat() {
     if (isExamSubmitted) return;
     try {
@@ -644,8 +825,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       try { data = rawPingText ? JSON.parse(rawPingText) : {}; } catch (e) {}
       if (!res.ok || data.error === 'SESSION_TERMINATED') {
         clearInterval(heartbeatTimer);
+        const title = data.reason === 'account_disabled_by_admin' ? 'Account Disabled' : 'Session Terminated';
         showOverlay(
-          'Session Terminated',
+          title,
           data.message || 'Your examination session has been terminated by the Administrator.',
           'SESSION TERMINATED'
         );
@@ -748,7 +930,142 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     } catch (e) {}
   }
 
-  function invokeNativeResultsOrSubmit() {
+  // Ensure displayed scorecard reflects custom marking schemes, bonus drops & subject breakdown
+  function applyServerSummaryToScorecard(summary) {
+    if (!summary) return;
+    try {
+      const setTxt = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(v);
+      };
+      setTxt('res-total-score', summary.totalScore);
+      setTxt('res-score', summary.totalScore);
+      setTxt('res-correct', summary.correctCount);
+      setTxt('res-incorrect', summary.incorrectCount);
+      setTxt('res-unattempted', summary.unattemptedCount);
+      setTxt('res-accuracy', summary.accuracy + '%');
+
+      // Inject/update clean Subject-Wise Analysis panel above #review-list
+      const reviewList = document.getElementById('review-list');
+      if (reviewList && Array.isArray(summary.subjectStats) && summary.subjectStats.length > 0) {
+        let box = document.getElementById('cbt-subject-analysis-box');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'cbt-subject-analysis-box';
+          box.style.cssText = 'background:#ffffff; border:1px solid #cbd5e1; border-radius:14px; padding:16px; margin-bottom:16px; font-family:Inter,system-ui,sans-serif;';
+          reviewList.parentElement.insertBefore(box, reviewList);
+        }
+        const rowsHtml = summary.subjectStats.map(s => (
+          '<tr style="border-top:1px solid #e2e8f0;">' +
+            '<td style="padding:8px 10px; font-weight:700; color:#0f172a;">' + s.subject + '</td>' +
+            '<td style="padding:8px 10px; text-align:center; font-weight:800; color:#0369a1;">' + s.score + ' / ' + s.maxMarks + '</td>' +
+            '<td style="padding:8px 10px; text-align:center; font-weight:700; color:#047857;">' + s.accuracy + '%</td>' +
+            '<td style="padding:8px 10px; text-align:center; font-size:12px;"><span style="color:#059669;font-weight:700;">' + s.correct + '</span> / <span style="color:#dc2626;font-weight:700;">' + s.incorrect + '</span> / <span style="color:#64748b;">' + s.unattempted + '</span></td>' +
+            '<td style="padding:8px 10px; text-align:center; font-family:monospace; color:#475569;">' + Math.round((s.timeSec || 0) / 60) + 'm (' + (s.avgTimeSec || 0) + 's/Q)</td>' +
+          '</tr>'
+        )).join('');
+        box.innerHTML =
+          '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">' +
+            '<h4 style="margin:0; font-size:13px; font-weight:800; color:#0f172a;">Personal Subject-Wise Performance &amp; Pacing</h4>' +
+            '<span style="font-size:11px; color:#64748b;">Score: <strong>' + summary.totalScore + ' / ' + summary.maxMarks + '</strong></span>' +
+          '</div>' +
+          '<div style="overflow-x:auto;">' +
+            '<table style="width:100%; border-collapse:collapse; font-size:12px; text-align:left;">' +
+              '<thead><tr style="background:#f8fafc; color:#475569; text-transform:uppercase; font-size:10px;">' +
+                '<th style="padding:8px 10px;">Subject</th><th style="padding:8px 10px; text-align:center;">Marks</th><th style="padding:8px 10px; text-align:center;">Accuracy</th><th style="padding:8px 10px; text-align:center;">C / W / U</th><th style="padding:8px 10px; text-align:center;">Time</th>' +
+              '</tr></thead>' +
+              '<tbody>' + rowsHtml + '</tbody>' +
+            '</table>' +
+          '</div>';
+      }
+    } catch (e) {}
+  }
+
+  // Mistake Notebook Bookmark Buttons on Review Cards
+  async function loadMyBookmarkedSet() {
+    try {
+      const res = await fetch('/api/tests/bookmarks', {
+        headers: { 'Authorization': 'Bearer ' + TOKEN }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const ids = (data.bookmarks || []).filter(b => String(b.testId) === String(TEST_ID)).map(b => String(b.qNum));
+      bookmarkedSet = new Set(ids);
+      decorateReviewCards();
+    } catch (e) {}
+  }
+
+  function decorateReviewCards() {
+    const list = document.getElementById('review-list');
+    if (!list) return;
+    const qs = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
+    const st = typeof state !== 'undefined' ? state : window.state;
+    const cards = Array.from(list.children);
+    cards.forEach(card => {
+      if (card.querySelector('.cbt-bm-btn')) return;
+      const txt = card.textContent || '';
+      const m = txt.match(/(?:Q\.?|Question)\s*(\d+)/i);
+      if (!m) return;
+      const qNum = m[1];
+      const qObj = Array.isArray(qs) ? qs.find(x => String(x.num) === String(qNum)) : null;
+      const ansEntry = st && st.answers ? st.answers[qNum] : null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isBm = bookmarkedSet.has(String(qNum));
+      btn.className = 'cbt-bm-btn' + (isBm ? ' active' : '');
+      btn.textContent = isBm ? '★ Bookmarked' : '☆ Bookmark';
+      btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const res = await fetch('/api/tests/bookmarks', {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              testId: TEST_ID,
+              testTitle: document.title || 'CBT Paper',
+              qNum,
+              subject: qObj ? qObj.subject : 'General',
+              qType: qObj ? qObj.type : 'MCQ',
+              qText: qObj ? qObj.text : '',
+              options: qObj && Array.isArray(qObj.options) ? qObj.options : [],
+              userResponse: ansEntry && ansEntry.response ? String(ansEntry.response) : '',
+              officialAnswer: qObj && qObj.answer ? String(qObj.answer) : '',
+              toggle: true
+            })
+          });
+          const data = await res.json();
+          if (res.ok) {
+            if (data.bookmarked) {
+              bookmarkedSet.add(String(qNum));
+              btn.className = 'cbt-bm-btn active';
+              btn.textContent = '★ Bookmarked';
+              showSyncToast('★ Saved Q.' + qNum + ' to Mistake Notebook');
+            } else {
+              bookmarkedSet.delete(String(qNum));
+              btn.className = 'cbt-bm-btn';
+              btn.textContent = '☆ Bookmark';
+              showSyncToast('Removed Q.' + qNum + ' from Mistake Notebook');
+            }
+          }
+        } catch (err) {}
+        btn.disabled = false;
+      });
+      const headerRow = card.firstElementChild;
+      if (headerRow && headerRow.tagName === 'DIV') {
+        headerRow.appendChild(btn);
+      } else {
+        card.insertBefore(btn, card.firstChild);
+      }
+    });
+  }
+
+  const revListEl = document.getElementById('review-list');
+  if (revListEl && typeof MutationObserver !== 'undefined') {
+    const obs = new MutationObserver(() => decorateReviewCards());
+    obs.observe(revListEl, { childList: true });
+  }
+
+  function invokeNativeResultsOrSubmit(serverSummary) {
     try {
       if (typeof originalSubmitExam === 'function') {
         originalSubmitExam();
@@ -756,17 +1073,21 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         if (typeof window.showScreen === 'function') window.showScreen('results');
         if (typeof window.renderResults === 'function') window.renderResults();
       }
+      if (serverSummary) applyServerSummaryToScorecard(serverSummary);
+      setTimeout(() => { decorateReviewCards(); loadMyBookmarkedSet(); }, 120);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) {}
   }
 
   // Server-Verified Submission & Answer Key Hydration
   async function handleExamSubmission() {
-    if (isExamSubmitted || isSubmissionInProgress) return;
+    if (isSubmissionInProgress || (isExamSubmitted && hydratedSubmitReady && !autoTriggeredByTabLimit)) return;
     isSubmissionInProgress = true;
     isExamSubmitted = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (lowTimeTimer) clearInterval(lowTimeTimer);
+    if (localDraftTimer) clearInterval(localDraftTimer);
+    if (serverDraftTimer) clearInterval(serverDraftTimer);
 
     const gradingOverlay = document.getElementById('cbt-grading-overlay');
     if (SERVER_GRADED && gradingOverlay) gradingOverlay.style.display = 'flex';
@@ -811,6 +1132,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       }
     } catch (err) {}
 
+    let resSummary = null;
     try {
       const res = await fetch('/api/tests/' + TEST_ID + '/submit', {
         method: 'POST',
@@ -837,18 +1159,17 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       if (resData && resData.answerKey) {
         hydrateQuestionsFromKey(resData.answerKey);
       }
+      if (resData && resData.serverSummary) {
+        resSummary = resData.serverSummary;
+      }
+      clearDraftCheckpoints();
     } catch (err) {
       console.error('Failed to sync submission to server:', err);
     } finally {
       if (gradingOverlay) gradingOverlay.style.display = 'none';
       hydratedSubmitReady = true;
-      invokeNativeResultsOrSubmit();
-
-      const toast = document.getElementById('cbt-toast-sync');
-      if (toast) {
-        toast.style.display = 'block';
-        setTimeout(() => { toast.style.display = 'none'; }, 4000);
-      }
+      invokeNativeResultsOrSubmit(resSummary);
+      showSyncToast('✓ Attempt Graded & Saved to Cloud Portal');
     }
   }
 
@@ -915,10 +1236,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       window.scrollTo({ top: 0, behavior: 'instant' });
 
       requestFullScreenNow();
-
-      if (typeof window.clearSavedProgress === 'function') {
-        try { window.clearSavedProgress(); } catch (err) {}
-      }
+      clearDraftCheckpoints();
 
       if (typeof window.beginFreshExam === 'function') {
         try { window.beginFreshExam(); } catch (err) {}
@@ -934,6 +1252,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
         }
       }
 
+      persistLocalDraftNow();
       captureSilentSnapshot('exam_entry');
     }
 
@@ -976,6 +1295,54 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     }
   }, 250);
 
+  function restoreInProgressDraft(draft) {
+    if (!draft) return false;
+    try {
+      const runtimeState = typeof state !== 'undefined' ? state : window.state;
+      if (!runtimeState) return false;
+
+      hasExamLaunched = true;
+      if (keepEnabledInterval) clearInterval(keepEnabledInterval);
+
+      if (draft.answers && runtimeState.answers) {
+        Object.keys(draft.answers).forEach(k => {
+          if (draft.answers[k]) runtimeState.answers[k] = draft.answers[k];
+        });
+      }
+      if (typeof draft.remainingSec === 'number' && draft.remainingSec > 0) {
+        runtimeState.remainingSec = draft.remainingSec;
+      }
+      if (typeof draft.currentIdx === 'number' && draft.currentIdx >= 0) {
+        runtimeState.currentIdx = draft.currentIdx;
+      }
+      if (draft.violations) {
+        violations.tabSwitches = Number(draft.violations.tabSwitches) || 0;
+        violations.fullscreenExits = Number(draft.violations.fullscreenExits) || 0;
+        violations.copyAttempts = Number(draft.violations.copyAttempts) || 0;
+      }
+
+      const vInst = document.getElementById('view-instructions');
+      const vExam = document.getElementById('view-exam');
+      const vRes = document.getElementById('view-results');
+      if (vInst) vInst.classList.add('hidden');
+      if (vExam) vExam.classList.remove('hidden');
+      if (vRes) vRes.classList.add('hidden');
+
+      updateExamChromeVisibility(true);
+      if (typeof window.showScreen === 'function') window.showScreen('exam');
+      if (typeof window.visitQuestion === 'function') window.visitQuestion(runtimeState.currentIdx || 0);
+      else if (typeof window.renderExam === 'function') {
+        window.renderExam();
+        if (typeof window.renderPalette === 'function') window.renderPalette();
+      }
+      if (typeof window.startTimer === 'function') window.startTimer();
+      showSyncToast('↻ Restored saved answers & timer from previous session');
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   function initPostLoadHooks() {
     if (PAST_ANSWERS) {
       isExamSubmitted = true;
@@ -987,6 +1354,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       if (ALLOW_RETAKE) {
         const retakeContainer = document.getElementById('cbt-retake-container');
         if (retakeContainer) retakeContainer.style.display = 'inline';
+      }
+      if (PAST_SUMMARY && PAST_SUMMARY.answerKey) {
+        hydrateQuestionsFromKey(PAST_SUMMARY.answerKey);
       }
 
       setTimeout(() => {
@@ -1006,10 +1376,17 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
           } else if (typeof originalSubmitExam === 'function') {
             originalSubmitExam();
           }
+          if (PAST_SUMMARY) applyServerSummaryToScorecard(PAST_SUMMARY);
+          setTimeout(() => { decorateReviewCards(); loadMyBookmarkedSet(); }, 150);
         } catch (e) {
           console.error('Error loading saved attempt:', e);
         }
       }, 250);
+    } else {
+      const recoveryDraft = pickFreshestRecoveryDraft();
+      if (recoveryDraft) {
+        setTimeout(() => { restoreInProgressDraft(recoveryDraft); }, 200);
+      }
     }
 
     // Intercept #btn-confirm-submit in capture phase BEFORE native handler scores stripped answers
@@ -1038,8 +1415,10 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
 
   window.addEventListener('beforeunload', function(e) {
     if (!isExamSubmitted && isExamActive) {
+      persistLocalDraftNow();
+      syncServerDraftNow(true);
       e.preventDefault();
-      e.returnValue = 'You have an active exam session. Are you sure you want to exit?';
+      e.returnValue = 'You have an active exam session. Your progress is checkpointed.';
     }
     stopActiveStream();
   });

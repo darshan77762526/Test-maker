@@ -1,8 +1,67 @@
 /**
- * Server-Side Answer Key Extractor, Mid-Exam Key Stripper & Official Grading Engine
- * Prevents leaking official answers in HTML source during active exams while
- * supporting full client analysis immediately upon submission and rewatch.
+ * Server-Side Answer Key Extractor, Mid-Exam Key Stripper,
+ * Custom Marking Scheme Engine, Subject/Time Analyzer & Key Override Re-Grader
  */
+
+const MARKING_PRESETS = {
+  jee_main: { template: 'jee_main', label: 'JEE Main (+4 / -1)', mcqCorrect: 4, mcqWrong: -1, numCorrect: 4, numWrong: -1 },
+  jee_main_no_neg_num: { template: 'jee_main_no_neg_num', label: 'JEE Main Numerical Safe (MCQ +4/-1, Num +4/0)', mcqCorrect: 4, mcqWrong: -1, numCorrect: 4, numWrong: 0 },
+  neet: { template: 'neet', label: 'NEET Pattern (+4 / -1)', mcqCorrect: 4, mcqWrong: -1, numCorrect: 4, numWrong: -1 },
+  no_negative: { template: 'no_negative', label: 'No Negative Marking (+4 / 0)', mcqCorrect: 4, mcqWrong: 0, numCorrect: 4, numWrong: 0 }
+};
+
+function resolveMarkingScheme(input) {
+  let obj = input;
+  if (typeof obj === 'string') {
+    const trimmed = obj.trim();
+    if (!trimmed) return { ...MARKING_PRESETS.jee_main };
+    if (MARKING_PRESETS[trimmed]) return { ...MARKING_PRESETS[trimmed] };
+    try {
+      obj = JSON.parse(trimmed);
+    } catch (e) {
+      return { ...MARKING_PRESETS.jee_main };
+    }
+  }
+  if (!obj || typeof obj !== 'object') {
+    return { ...MARKING_PRESETS.jee_main };
+  }
+  const tpl = String(obj.template || 'custom');
+  if (tpl !== 'custom' && MARKING_PRESETS[tpl] && obj.mcqCorrect === undefined && obj.numCorrect === undefined) {
+    return { ...MARKING_PRESETS[tpl] };
+  }
+  const numOr = (v, fallback) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+  return {
+    template: tpl,
+    label: obj.label || (MARKING_PRESETS[tpl]?.label || 'Custom Scheme'),
+    mcqCorrect: numOr(obj.mcqCorrect, 4),
+    mcqWrong: numOr(obj.mcqWrong, -1),
+    numCorrect: numOr(obj.numCorrect, 4),
+    numWrong: numOr(obj.numWrong, -1)
+  };
+}
+
+function normalizeKeyOverrides(input) {
+  let obj = input;
+  if (!obj) return {};
+  if (typeof obj === 'string') {
+    try { obj = JSON.parse(obj); } catch (e) { return {}; }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  const clean = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (!v || typeof v !== 'object') continue;
+    const action = v.action === 'bonus' ? 'bonus' : (v.action === 'override' ? 'override' : null);
+    if (!action) continue;
+    clean[String(k)] = {
+      action,
+      answer: v.answer !== undefined ? String(v.answer).trim() : ''
+    };
+  }
+  return clean;
+}
 
 function findQuestionsArrayBounds(htmlContent) {
   if (!htmlContent || typeof htmlContent !== 'string') return null;
@@ -41,32 +100,19 @@ function findQuestionsArrayBounds(htmlContent) {
 }
 
 /**
- * Extract map of { [questionNum]: { answer, type } } from CBT HTML.
+ * Extract full array of QUESTIONS objects cleanly (JSON.parse primary, brace parser fallback).
  */
-function extractAnswerKeyMap(htmlContent) {
+function parseQuestionsArray(htmlContent) {
   const bounds = findQuestionsArrayBounds(htmlContent);
-  if (!bounds) return {};
-
+  if (!bounds) return [];
   const slice = htmlContent.slice(bounds.openIdx, bounds.closeIdx + 1);
-  const keyMap = {};
-
-  // Try strict JSON.parse first (fast & exact for compiled papers)
   try {
     const parsed = JSON.parse(slice);
-    if (Array.isArray(parsed)) {
-      for (const q of parsed) {
-        if (q && q.num !== undefined && q.answer !== undefined) {
-          keyMap[String(q.num)] = {
-            answer: String(q.answer).trim(),
-            type: String(q.type || 'MCQ').trim()
-          };
-        }
-      }
-      if (Object.keys(keyMap).length > 0) return keyMap;
-    }
+    if (Array.isArray(parsed)) return parsed;
   } catch (e) {}
 
-  // Object-brace fallback for JS literal arrays containing trailing commas/single quotes
+  // Regex fallback for non-strict JSON JS object arrays
+  const list = [];
   let objDepth = 0;
   let objStart = -1;
   let inStr = null;
@@ -91,19 +137,81 @@ function extractAnswerKeyMap(htmlContent) {
         const numMatch = objStr.match(/["']?num["']?\s*:\s*(\d+)/);
         const ansMatch = objStr.match(/["']?answer["']?\s*:\s*(?:"([^"]*)"|'([^']*)'|(-?\d+(?:\.\d+)?))/);
         const typeMatch = objStr.match(/["']?type["']?\s*:\s*["']([^"']+)["']/);
-        if (numMatch && ansMatch) {
-          const ansVal = ansMatch[1] ?? ansMatch[2] ?? ansMatch[3] ?? '';
-          keyMap[String(numMatch[1])] = {
+        const subMatch = objStr.match(/["']?subject["']?\s*:\s*["']([^"']+)["']/);
+        const secMatch = objStr.match(/["']?section["']?\s*:\s*["']([^"']+)["']/);
+        const textMatch = objStr.match(/["']?text["']?\s*:\s*"((?:\\.|[^"\\])*)"/);
+        if (numMatch) {
+          const ansVal = ansMatch ? (ansMatch[1] ?? ansMatch[2] ?? ansMatch[3] ?? '') : '';
+          list.push({
+            num: Number(numMatch[1]),
             answer: String(ansVal).trim(),
-            type: typeMatch ? typeMatch[1].trim() : 'MCQ'
-          };
+            type: typeMatch ? typeMatch[1].trim() : 'MCQ',
+            subject: subMatch ? subMatch[1].trim() : 'General',
+            section: secMatch ? secMatch[1].trim() : '',
+            text: textMatch ? textMatch[1] : ''
+          });
         }
         objStart = -1;
       }
     }
   }
+  return list;
+}
 
+/**
+ * Extract map of { [questionNum]: { answer, type, subject, section } } from CBT HTML.
+ */
+function extractAnswerKeyMap(htmlContent) {
+  const questions = parseQuestionsArray(htmlContent);
+  const keyMap = {};
+  for (const q of questions) {
+    if (q && q.num !== undefined && q.answer !== undefined) {
+      keyMap[String(q.num)] = {
+        answer: String(q.answer).trim(),
+        type: String(q.type || 'MCQ').trim(),
+        subject: String(q.subject || 'General').trim(),
+        section: String(q.section || '').trim()
+      };
+    }
+  }
   return keyMap;
+}
+
+/**
+ * Extract clean question list (without massive base64 payloads) for Admin key editor & summaries.
+ */
+function extractQuestionMetaList(htmlContent) {
+  const questions = parseQuestionsArray(htmlContent);
+  return questions
+    .filter(q => q && q.num !== undefined)
+    .map(q => ({
+      num: Number(q.num),
+      subject: String(q.subject || 'General').trim(),
+      section: String(q.section || '').trim(),
+      type: String(q.type || 'MCQ').trim(),
+      text: String(q.text || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 260),
+      officialAnswer: q.answer !== undefined ? String(q.answer).trim() : '',
+      hasDiagram: Boolean(q.qImg || q.hasDiagram)
+    }));
+}
+
+/**
+ * Extract a single full question payload (with diagram and options) for post-submission Mistake Notebook view.
+ */
+function extractSingleQuestionDetail(htmlContent, qNum) {
+  const questions = parseQuestionsArray(htmlContent);
+  const target = questions.find(q => q && String(q.num) === String(qNum));
+  if (!target) return null;
+  return {
+    num: Number(target.num),
+    subject: String(target.subject || 'General').trim(),
+    section: String(target.section || '').trim(),
+    type: String(target.type || 'MCQ').trim(),
+    text: String(target.text || ''),
+    options: Array.isArray(target.options) ? target.options : [],
+    qImg: target.qImg || null,
+    answer: target.answer !== undefined ? String(target.answer).trim() : ''
+  };
 }
 
 /**
@@ -115,7 +223,6 @@ function stripAnswersFromHtml(htmlContent) {
 
   const slice = htmlContent.slice(bounds.openIdx, bounds.closeIdx + 1);
 
-  // Replace `"answer": "..."` / `answer: '...'` outside image/text strings reliably via JSON or regex
   try {
     const parsed = JSON.parse(slice);
     if (Array.isArray(parsed)) {
@@ -144,13 +251,11 @@ function isResponseMatch(userResp, officialAns, qType = 'MCQ') {
 
   if (u.toUpperCase() === a.toUpperCase()) return true;
 
-  // Map A/B/C/D <-> 1/2/3/4 for MCQs
   const labelMap = { A: '1', B: '2', C: '3', D: '4', '1': 'A', '2': 'B', '3': 'C', '4': 'D' };
   if (String(qType).toUpperCase() === 'MCQ') {
     if (labelMap[u.toUpperCase()] === a.toUpperCase()) return true;
   }
 
-  // Numeric equivalence (e.g. "8" === "08.00")
   const uNum = Number(u);
   const aNum = Number(a);
   if (!Number.isNaN(uNum) && !Number.isNaN(aNum)) {
@@ -159,10 +264,38 @@ function isResponseMatch(userResp, officialAns, qType = 'MCQ') {
   return false;
 }
 
+function isNumericalQuestionType(qType = '', section = '') {
+  const upper = String(qType).trim().toUpperCase();
+  const secUpper = String(section).trim().toUpperCase();
+  if (upper.includes('MCQ')) return false;
+  return (
+    upper.includes('NUM') ||
+    upper.includes('INT') ||
+    upper === 'SA' ||
+    upper.includes('NAT') ||
+    secUpper.includes('SECTION B') ||
+    secUpper.includes('NUMERICAL')
+  );
+}
+
+function classifyQuestionBehavior({ status, isCorrect, isBonus, timeSec }) {
+  if (isBonus) return 'bonus';
+  if (status === 'correct' || isCorrect) {
+    return timeSec >= 150 ? 'overtime' : 'solid';
+  }
+  if (status === 'incorrect') {
+    if (timeSec >= 120) return 'time_trap';
+    if (timeSec > 0 && timeSec < 25) return 'rushed';
+    return 'incorrect';
+  }
+  return timeSec > 0 && timeSec < 10 ? 'quick_skip' : 'skipped';
+}
+
 /**
- * Grade a candidate submission purely on the server against official answer keys.
+ * Grade a candidate submission cleanly on the server with custom marking schemes,
+ * bonus drops, answer key overrides, subject-wise metrics, and per-question timing analysis.
  */
-function gradeSubmission(answersJson, answerKeyMap) {
+function gradeSubmission(answersJson, answerKeyMap, markingSchemeInput = null, keyOverridesInput = null) {
   let answers = {};
   try {
     answers = typeof answersJson === 'string' ? JSON.parse(answersJson) : (answersJson || {});
@@ -173,55 +306,150 @@ function gradeSubmission(answersJson, answerKeyMap) {
   const keys = Object.keys(answerKeyMap || {});
   if (keys.length === 0) return null;
 
+  const scheme = resolveMarkingScheme(markingSchemeInput);
+  const overrides = normalizeKeyOverrides(keyOverridesInput);
+
   let correctCount = 0;
   let incorrectCount = 0;
   let unattemptedCount = 0;
   let totalScore = 0;
+  let maxMarks = 0;
 
-  for (const qNum of keys) {
+  const flatKey = {};
+  const subjectBuckets = new Map();
+  const questionResults = [];
+
+  const sortedKeys = keys.slice().sort((a, b) => Number(a) - Number(b));
+
+  for (const qNum of sortedKeys) {
     const meta = answerKeyMap[qNum];
-    const official = typeof meta === 'object' ? meta.answer : meta;
-    const qType = typeof meta === 'object' ? meta.type : 'MCQ';
+    const baseOfficial = typeof meta === 'object' ? meta.answer : meta;
+    const qType = typeof meta === 'object' ? (meta.type || 'MCQ') : 'MCQ';
+    const subject = (typeof meta === 'object' && meta.subject) ? meta.subject : 'General';
+    const section = (typeof meta === 'object' && meta.section) ? meta.section : '';
+
+    const ov = overrides[String(qNum)];
+    const isBonus = ov && ov.action === 'bonus';
+    const official = (ov && ov.action === 'override' && ov.answer !== '') ? ov.answer : baseOfficial;
+    flatKey[qNum] = isBonus ? 'BONUS' : official;
+
+    const isNum = isNumericalQuestionType(qType, section);
+    const posMark = isNum ? scheme.numCorrect : scheme.mcqCorrect;
+    const negMark = isNum ? scheme.numWrong : scheme.mcqWrong;
+    maxMarks += posMark;
+
+    if (!subjectBuckets.has(subject)) {
+      subjectBuckets.set(subject, {
+        subject,
+        totalQuestions: 0,
+        attempted: 0,
+        correct: 0,
+        incorrect: 0,
+        unattempted: 0,
+        score: 0,
+        maxMarks: 0,
+        timeSec: 0
+      });
+    }
+    const bucket = subjectBuckets.get(subject);
+    bucket.totalQuestions += 1;
+    bucket.maxMarks += posMark;
+
     const entry = answers[qNum];
     const resp = entry && entry.response !== undefined ? entry.response : null;
+    const respStr = resp !== null && resp !== undefined ? String(resp).trim() : '';
+    const timeSec = Math.max(0, Number(entry && entry.timeSec) || 0);
+    bucket.timeSec += timeSec;
 
-    if (resp === null || resp === undefined || String(resp).trim() === '') {
-      unattemptedCount++;
-    } else if (entry && entry.status && entry.status !== 'answered' && entry.status !== 'answered_marked' && String(resp).trim() === '') {
-      unattemptedCount++;
-    } else if (isResponseMatch(resp, official, qType)) {
-      correctCount++;
-      totalScore += 4;
+    let qStatus = 'unattempted';
+    let isCorrect = false;
+    let marks = 0;
+
+    if (isBonus) {
+      qStatus = 'correct';
+      isCorrect = true;
+      marks = posMark;
+      correctCount += 1;
+      totalScore += posMark;
+      bucket.correct += 1;
+      bucket.attempted += 1;
+      bucket.score += posMark;
+    } else if (!respStr) {
+      qStatus = 'unattempted';
+      unattemptedCount += 1;
+      bucket.unattempted += 1;
+    } else if (entry && entry.status && entry.status !== 'answered' && entry.status !== 'answered_marked' && !respStr) {
+      qStatus = 'unattempted';
+      unattemptedCount += 1;
+      bucket.unattempted += 1;
+    } else if (isResponseMatch(respStr, official, qType)) {
+      qStatus = 'correct';
+      isCorrect = true;
+      marks = posMark;
+      correctCount += 1;
+      totalScore += posMark;
+      bucket.correct += 1;
+      bucket.attempted += 1;
+      bucket.score += posMark;
     } else {
-      incorrectCount++;
-      totalScore -= 1;
+      qStatus = 'incorrect';
+      marks = negMark;
+      incorrectCount += 1;
+      totalScore += negMark;
+      bucket.incorrect += 1;
+      bucket.attempted += 1;
+      bucket.score += negMark;
     }
+
+    questionResults.push({
+      num: Number(qNum),
+      subject,
+      section,
+      type: qType,
+      response: respStr || null,
+      officialAnswer: flatKey[qNum],
+      status: qStatus,
+      isCorrect,
+      isBonus: !!isBonus,
+      marks,
+      timeSec,
+      behavior: classifyQuestionBehavior({ status: qStatus, isCorrect, isBonus, timeSec })
+    });
   }
+
+  const subjectStats = Array.from(subjectBuckets.values()).map(b => ({
+    ...b,
+    score: Number(b.score.toFixed(2)),
+    accuracy: b.attempted > 0 ? parseFloat(((b.correct / b.attempted) * 100).toFixed(1)) : 0,
+    avgTimeSec: b.totalQuestions > 0 ? Math.round(b.timeSec / b.totalQuestions) : 0
+  }));
 
   const attempted = correctCount + incorrectCount;
   const accuracy = attempted > 0 ? parseFloat(((correctCount / attempted) * 100).toFixed(1)) : 0;
-  const maxMarks = keys.length * 4;
-
-  // Plain string map for client UI hydration post-submit
-  const flatKey = {};
-  for (const qNum of keys) {
-    flatKey[qNum] = typeof answerKeyMap[qNum] === 'object' ? answerKeyMap[qNum].answer : answerKeyMap[qNum];
-  }
 
   return {
-    totalScore,
-    maxMarks,
+    totalScore: Number(totalScore.toFixed(2)),
+    maxMarks: Number(maxMarks.toFixed(2)),
     correctCount,
     incorrectCount,
     unattemptedCount,
     accuracy,
     totalQuestions: keys.length,
-    answerKey: flatKey
+    answerKey: flatKey,
+    markingScheme: scheme,
+    keyOverrides: overrides,
+    subjectStats,
+    questionResults
   };
 }
 
 module.exports = {
+  MARKING_PRESETS,
+  resolveMarkingScheme,
+  normalizeKeyOverrides,
   extractAnswerKeyMap,
+  extractQuestionMetaList,
+  extractSingleQuestionDetail,
   stripAnswersFromHtml,
   isResponseMatch,
   gradeSubmission

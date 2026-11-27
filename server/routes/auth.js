@@ -17,7 +17,8 @@ const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
  */
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password, batch } = req.body;
+    const cleanBatch = String(batch || '').trim().slice(0, 40);
 
     if (!name || !name.trim()) {
       return res.status(400).json({ error: 'Name is required' });
@@ -51,19 +52,19 @@ router.post('/register', async (req, res) => {
     const passwordHash = await bcrypt.hash(cleanPassword, 10);
     const uniqueUserId = Date.now();
     await query.run(
-      'INSERT INTO users (id, name, email, password_hash, role) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
-      [uniqueUserId, cleanName, cleanEmail, passwordHash, 'STUDENT']
+      'INSERT INTO users (id, name, email, password_hash, role, batch) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role, batch = excluded.batch',
+      [uniqueUserId, cleanName, cleanEmail, passwordHash, 'STUDENT', cleanBatch]
     ).catch(async () => {
       await query.run(
-        'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
-        [cleanName, cleanEmail, passwordHash, 'STUDENT']
+        'INSERT INTO users (name, email, password_hash, role, batch) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role, batch = excluded.batch',
+        [cleanName, cleanEmail, passwordHash, 'STUDENT', cleanBatch]
       );
     });
 
     const savedRow = await query.get('SELECT id FROM users WHERE email = ?', [cleanEmail]).catch(() => null);
     const userId = (savedRow && savedRow.id) || uniqueUserId;
 
-    // Sync to Firebase Cloud with password hash for serverless persistence
+    // Sync to Firebase Cloud with password hash & batch for serverless persistence
     if (firebaseStore.isAvailable()) {
       await firebaseStore.saveUser({
         id: userId,
@@ -71,6 +72,7 @@ router.post('/register', async (req, res) => {
         email: cleanEmail,
         password_hash: passwordHash,
         role: 'STUDENT',
+        batch: cleanBatch,
         createdAt: new Date().toISOString()
       }).catch(err => console.error('[Firebase] saveUser error:', err.message));
     }
@@ -117,14 +119,18 @@ router.post('/login', parseDevice, async (req, res) => {
         name: fbUser.name,
         email: fbUser.email,
         password_hash: fbUser.password_hash || '',
-        role: fbUser.role || 'STUDENT'
+        role: fbUser.role || 'STUDENT',
+        batch: fbUser.batch || ''
       };
       await query.run(
-        'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role',
-        [user.name, user.email, user.password_hash, user.role]
+        'INSERT INTO users (name, email, password_hash, role, batch) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET password_hash = excluded.password_hash, name = excluded.name, role = excluded.role, batch = excluded.batch',
+        [user.name, user.email, user.password_hash, user.role, user.batch]
       ).catch(() => {});
       const localRow = await query.get('SELECT id FROM users WHERE email = ?', [cleanEmail]).catch(() => null);
       if (localRow) user.sqliteId = localRow.id;
+    } else if (user && fbUser && fbUser.batch !== undefined && fbUser.batch !== user.batch) {
+      user.batch = fbUser.batch;
+      await query.run('UPDATE users SET batch = ? WHERE email = ?', [fbUser.batch || '', cleanEmail]).catch(() => {});
     }
 
     // Keep canonical Firebase ID across cold SQLite restarts while tracking local SQLite row ID
@@ -219,6 +225,7 @@ router.post('/login', parseDevice, async (req, res) => {
         email: user.email,
         name: user.name,
         role: user.role,
+        batch: user.batch || (fbUser && fbUser.batch) || '',
         deviceOs: device.os,
         deviceBrowser: device.browser,
         sessionId: uniqueSessionId,
@@ -272,7 +279,8 @@ router.post('/login', parseDevice, async (req, res) => {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role
+        role: user.role,
+        batch: user.batch || (fbUser && fbUser.batch) || ''
       },
       session: {
         id: uniqueSessionId,

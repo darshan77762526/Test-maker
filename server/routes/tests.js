@@ -1,22 +1,24 @@
 const express = require('express');
 const router = express.Router();
-const path = require('path');
-const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const { query } = require('../db');
 const { authenticate, JWT_SECRET } = require('../middleware/auth');
 const { createBridgeScript } = require('../utils/testBridge');
-const { extractAnswerKeyMap, stripAnswersFromHtml, gradeSubmission } = require('../utils/answerKeyEngine');
+const {
+  extractAnswerKeyMap,
+  extractSingleQuestionDetail,
+  stripAnswersFromHtml,
+  gradeSubmission,
+  resolveMarkingScheme,
+  normalizeKeyOverrides
+} = require('../utils/answerKeyEngine');
+const {
+  parseTargetBatches,
+  isBatchAllowed,
+  loadTestHtml,
+  loadTestGradingContext
+} = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
-
-const isVercel = !!process.env.VERCEL;
-const envUploadDir = process.env.UPLOAD_DIR;
-const uploadDir = isVercel
-  ? (envUploadDir && envUploadDir.startsWith('/tmp') ? envUploadDir : '/tmp/uploads')
-  : (envUploadDir || path.join(__dirname, '..', 'uploads'));
-if (!fs.existsSync(uploadDir)) {
-  try { fs.mkdirSync(uploadDir, { recursive: true }); } catch (e) {}
-}
 
 function parseWindowDate(dateStr, clientOffsetMinutes) {
   if (!dateStr) return null;
@@ -140,8 +142,351 @@ router.get('/broadcast', async (req, res) => {
 });
 
 /**
+ * GET /api/tests/bookmarks
+ * Mistake Notebook: candidate's personal bookmarked questions across all submitted tests
+ */
+router.get('/bookmarks', authenticate, async (req, res) => {
+  try {
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    let localRows = await query.all(
+      `SELECT * FROM bookmarks WHERE LOWER(user_email) = ? ORDER BY created_at DESC`,
+      [cleanEmail]
+    ).catch(() => []);
+
+    const byId = new Map();
+    for (const r of localRows) {
+      let opts = [];
+      try { opts = JSON.parse(r.options_json || '[]'); } catch (e) {}
+      byId.set(String(r.id), {
+        id: String(r.id),
+        testId: String(r.test_id),
+        testTitle: r.test_title || 'CBT Paper',
+        qNum: r.q_num,
+        subject: r.subject || 'General',
+        qType: r.q_type || 'MCQ',
+        qText: r.q_text || '',
+        options: opts,
+        userResponse: r.user_response || '',
+        officialAnswer: r.official_answer || '',
+        note: r.note || '',
+        createdAt: r.created_at
+      });
+    }
+
+    if (firebaseStore.isAvailable() && cleanEmail) {
+      const fbRows = await firebaseStore.getBookmarks(cleanEmail);
+      for (const fb of fbRows) {
+        if (!byId.has(String(fb.id))) {
+          byId.set(String(fb.id), fb);
+        }
+      }
+    }
+
+    const list = Array.from(byId.values()).sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    return res.json({ bookmarks: list });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to retrieve bookmarks' });
+  }
+});
+
+/**
+ * POST /api/tests/bookmarks
+ * Save, update note, or toggle a question in the candidate's Mistake Notebook
+ */
+router.post('/bookmarks', authenticate, async (req, res) => {
+  try {
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    const {
+      testId,
+      testTitle = '',
+      qNum,
+      subject = 'General',
+      qType = 'MCQ',
+      qText = '',
+      options = [],
+      userResponse = '',
+      officialAnswer = '',
+      note = '',
+      toggle = false
+    } = req.body || {};
+
+    if (!testId || qNum === undefined || qNum === null) {
+      return res.status(400).json({ error: 'testId and qNum are required' });
+    }
+
+    const bookmarkId = `${testId}_${qNum}`;
+    if (toggle) {
+      const existingLocal = await query.get(
+        `SELECT id FROM bookmarks WHERE id = ? AND LOWER(user_email) = ?`,
+        [bookmarkId, cleanEmail]
+      ).catch(() => null);
+      let existingFb = null;
+      if (!existingLocal && firebaseStore.isAvailable()) {
+        const all = await firebaseStore.getBookmarks(cleanEmail);
+        existingFb = all.find(b => String(b.id) === bookmarkId);
+      }
+      if (existingLocal || existingFb) {
+        await query.run(`DELETE FROM bookmarks WHERE id = ? AND LOWER(user_email) = ?`, [bookmarkId, cleanEmail]).catch(() => {});
+        if (firebaseStore.isAvailable()) {
+          await firebaseStore.deleteBookmark(cleanEmail, bookmarkId).catch(() => {});
+        }
+        return res.json({ bookmarked: false, id: bookmarkId, message: 'Removed from Mistake Notebook' });
+      }
+    }
+
+    let finalTitle = testTitle;
+    let finalText = qText;
+    let finalOptions = Array.isArray(options) ? options : [];
+    let finalSubject = subject;
+    let finalType = qType;
+    let finalOfficial = officialAnswer;
+
+    // Enrich missing metadata cleanly from server test if needed
+    if (!finalTitle || !finalText || !finalOfficial) {
+      let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
+      if (!test && firebaseStore.isAvailable()) {
+        test = await firebaseStore.getTest(testId);
+      }
+      if (test) {
+        if (!finalTitle) finalTitle = test.title || 'CBT Paper';
+        if (!finalText || !finalOfficial) {
+          const html = await loadTestHtml(test);
+          const qDet = html ? extractSingleQuestionDetail(html, qNum) : null;
+          if (qDet) {
+            if (!finalText) finalText = qDet.text;
+            if (!finalOptions.length) finalOptions = qDet.options;
+            if (finalSubject === 'General' && qDet.subject) finalSubject = qDet.subject;
+            if (qDet.type) finalType = qDet.type;
+            if (!finalOfficial) finalOfficial = qDet.answer;
+          }
+        }
+      }
+    }
+
+    const createdAt = new Date().toISOString();
+    const record = {
+      id: bookmarkId,
+      testId: String(testId),
+      testTitle: finalTitle || 'CBT Paper',
+      qNum: String(qNum),
+      subject: finalSubject || 'General',
+      qType: finalType || 'MCQ',
+      qText: String(finalText || '').slice(0, 1200),
+      options: finalOptions.slice(0, 8),
+      userResponse: userResponse !== null && userResponse !== undefined ? String(userResponse) : '',
+      officialAnswer: finalOfficial !== null && finalOfficial !== undefined ? String(finalOfficial) : '',
+      note: String(note || '').slice(0, 500),
+      createdAt
+    };
+
+    await query.run(
+      `INSERT OR REPLACE INTO bookmarks
+       (id, user_email, test_id, test_title, q_num, subject, q_type, q_text, options_json, user_response, official_answer, note, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        record.id,
+        cleanEmail,
+        record.testId,
+        record.testTitle,
+        record.qNum,
+        record.subject,
+        record.qType,
+        record.qText,
+        JSON.stringify(record.options),
+        record.userResponse,
+        record.officialAnswer,
+        record.note,
+        record.createdAt
+      ]
+    ).catch(() => {});
+
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.saveBookmark(cleanEmail, record).catch(() => {});
+    }
+
+    return res.json({ bookmarked: true, bookmark: record, message: 'Saved to Mistake Notebook' });
+  } catch (error) {
+    console.error('Bookmark save error:', error);
+    return res.status(500).json({ error: 'Failed to save bookmark' });
+  }
+});
+
+router.delete('/bookmarks/:id', authenticate, async (req, res) => {
+  try {
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    const bookmarkId = req.params.id;
+    await query.run(`DELETE FROM bookmarks WHERE id = ? AND LOWER(user_email) = ?`, [bookmarkId, cleanEmail]).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.deleteBookmark(cleanEmail, bookmarkId).catch(() => {});
+    }
+    return res.json({ message: 'Bookmark removed' });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to remove bookmark' });
+  }
+});
+
+/**
+ * GET /api/tests/my-attempts
+ * Returns all past test attempts by this candidate with complete stats & analysis
+ */
+router.get('/my-attempts', authenticate, async (req, res) => {
+  try {
+    const sqliteUserId = req.user.sqliteId || req.user.id;
+    let attempts = [];
+    try {
+      attempts = await query.all(
+        `SELECT s.*, COALESCE(t.title, 'CBT Paper') AS test_title, COALESCE(t.test_code, 'CBT') AS test_code
+         FROM submissions s
+         LEFT JOIN tests t ON t.id = s.test_id
+         WHERE s.user_id = ?
+         ORDER BY s.submitted_at DESC`,
+        [sqliteUserId]
+      );
+    } catch (e) {}
+
+    if (firebaseStore.isAvailable()) {
+      try {
+        const fbSubs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
+        if (fbSubs && fbSubs.length > 0) {
+          fbSubs.forEach(fs => {
+            const exists = attempts.find(a => String(a.id) === String(fs.id));
+            if (!exists) {
+              attempts.push({
+                id: fs.id,
+                test_id: fs.test_id,
+                test_title: fs.test_title || 'CBT Paper',
+                test_code: fs.test_code || 'CBT',
+                total_score: fs.total_score,
+                max_marks: fs.max_marks || 300,
+                correct_count: fs.correct_count || 0,
+                incorrect_count: fs.incorrect_count || 0,
+                unattempted_count: fs.unattempted_count || 0,
+                accuracy_percent: fs.accuracy_percent || 0,
+                time_taken_sec: fs.time_taken_sec || 0,
+                subject_stats_json: fs.subject_stats || null,
+                submitted_at: fs.submitted_at
+              });
+            }
+          });
+        }
+      } catch (e) {}
+    }
+
+    attempts.sort((a, b) => new Date(b.submitted_at || 0) - new Date(a.submitted_at || 0));
+
+    return res.json({
+      attempts: attempts.map(a => {
+        let subjectStats = [];
+        try {
+          if (a.subject_stats_json) {
+            subjectStats = typeof a.subject_stats_json === 'string'
+              ? JSON.parse(a.subject_stats_json)
+              : a.subject_stats_json;
+          } else if (a.subject_stats) {
+            subjectStats = a.subject_stats;
+          }
+        } catch (e) {}
+        return {
+          id: a.id,
+          testId: a.test_id,
+          testTitle: a.test_title,
+          testCode: a.test_code,
+          totalScore: a.total_score,
+          maxMarks: a.max_marks || 300,
+          correct: a.correct_count || 0,
+          incorrect: a.incorrect_count || 0,
+          unattempted: a.unattempted_count || 0,
+          accuracy: a.accuracy_percent || 0,
+          timeTakenSec: a.time_taken_sec || 0,
+          subjectStats: Array.isArray(subjectStats) ? subjectStats : [],
+          submittedAt: a.submitted_at
+        };
+      })
+    });
+  } catch (error) {
+    console.error('Fetch student attempts error:', error);
+    return res.status(500).json({ error: 'Failed to retrieve test history' });
+  }
+});
+
+/**
+ * GET /api/tests/my-attempts/:submissionId/analysis
+ * Subject-wise & Time-Per-Question Personal Analysis for candidate's own submission
+ * (Strictly zero peer counts, cohort averages, or toppers)
+ */
+router.get('/my-attempts/:submissionId/analysis', authenticate, async (req, res) => {
+  try {
+    const subId = req.params.submissionId;
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    const sqliteUserId = req.user.sqliteId || req.user.id;
+
+    let sub = await query.get(
+      `SELECT s.*, u.email AS user_email FROM submissions s LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ?`,
+      [subId]
+    ).catch(() => null);
+
+    if (!sub && firebaseStore.isAvailable()) {
+      sub = await firebaseStore.getSubmission(subId);
+    }
+
+    if (!sub) {
+      return res.status(404).json({ error: 'Attempt not found' });
+    }
+
+    const ownerEmail = String(sub.user_email || '').trim().toLowerCase();
+    const isOwner = (ownerEmail && ownerEmail === cleanEmail) ||
+      String(sub.user_id) === String(req.user.id) ||
+      String(sub.user_id) === String(sqliteUserId);
+    if (!isOwner && req.user.role !== 'ADMIN') {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [sub.test_id, sub.test_code || sub.test_id]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(sub.test_id || sub.test_code);
+    }
+
+    const { answerKeyMap, markingScheme, keyOverrides } = await loadTestGradingContext(test, sub.test_id);
+    const graded = gradeSubmission(sub.answers_json, answerKeyMap, markingScheme, keyOverrides);
+
+    let bookmarkedIds = [];
+    if (firebaseStore.isAvailable() && cleanEmail) {
+      const bm = await firebaseStore.getBookmarks(cleanEmail);
+      bookmarkedIds = bm.map(b => String(b.id));
+    } else {
+      const localBm = await query.all(`SELECT id FROM bookmarks WHERE LOWER(user_email) = ?`, [cleanEmail]).catch(() => []);
+      bookmarkedIds = localBm.map(b => String(b.id));
+    }
+
+    return res.json({
+      attempt: {
+        id: sub.id,
+        testId: sub.test_id,
+        testTitle: (test && test.title) || sub.test_title || 'CBT Paper',
+        testCode: (test && test.test_code) || sub.test_code || 'CBT',
+        totalScore: graded ? graded.totalScore : sub.total_score,
+        maxMarks: graded ? graded.maxMarks : (sub.max_marks || 300),
+        correct: graded ? graded.correctCount : (sub.correct_count || 0),
+        incorrect: graded ? graded.incorrectCount : (sub.incorrect_count || 0),
+        unattempted: graded ? graded.unattemptedCount : (sub.unattempted_count || 0),
+        accuracy: graded ? graded.accuracy : (sub.accuracy_percent || 0),
+        timeTakenSec: sub.time_taken_sec || 0,
+        submittedAt: sub.submitted_at
+      },
+      markingScheme,
+      subjectStats: graded ? graded.subjectStats : [],
+      questionBreakdown: graded ? graded.questionResults : [],
+      bookmarkedIds
+    });
+  } catch (error) {
+    console.error('Personal analysis error:', error);
+    return res.status(500).json({ error: 'Failed to generate personal analysis' });
+  }
+});
+
+/**
  * GET /api/tests
- * Returns available tests for students with attempt status & Window Scheduling (Feature 3)
+ * Returns available tests for students with attempt status, batch filter & Window Scheduling
  */
 router.get('/', authenticate, async (req, res) => {
   try {
@@ -150,7 +495,9 @@ router.get('/', authenticate, async (req, res) => {
     try {
       const localRows = await query.all(
         `SELECT t.id, t.test_code, t.title, t.description, t.duration_minutes, 
-                t.total_questions, t.subjects, t.hide_results_student, t.allow_retake, t.window_start, t.window_end, t.created_at,
+                t.total_questions, t.subjects, t.hide_results_student, t.allow_retake,
+                t.marking_scheme, t.key_overrides, t.target_batches, t.tab_switch_limit,
+                t.window_start, t.window_end, t.created_at,
                 s.id AS submission_id, s.total_score, s.submitted_at
          FROM tests t
          LEFT JOIN submissions s ON s.id = (
@@ -191,6 +538,10 @@ router.get('/', authenticate, async (req, res) => {
                 subjects: fbt.subjects,
                 hide_results_student: fbt.hide_results_student ? 1 : 0,
                 allow_retake: fbt.allow_retake === 0 ? 0 : 1,
+                marking_scheme: fbt.marking_scheme || null,
+                key_overrides: fbt.key_overrides || null,
+                target_batches: fbt.target_batches || [],
+                tab_switch_limit: fbt.tab_switch_limit || 0,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
                 created_at: fbt.created_at || new Date().toISOString(),
@@ -202,6 +553,10 @@ router.get('/', authenticate, async (req, res) => {
               if (fbt.window_start !== undefined) existing.window_start = fbt.window_start;
               if (fbt.window_end !== undefined) existing.window_end = fbt.window_end;
               if (fbt.allow_retake !== undefined) existing.allow_retake = fbt.allow_retake === 0 ? 0 : 1;
+              if (fbt.marking_scheme !== undefined) existing.marking_scheme = fbt.marking_scheme;
+              if (fbt.key_overrides !== undefined) existing.key_overrides = fbt.key_overrides;
+              if (fbt.target_batches !== undefined) existing.target_batches = fbt.target_batches;
+              if (fbt.tab_switch_limit !== undefined) existing.tab_switch_limit = fbt.tab_switch_limit;
               if (fbt.duration_minutes) existing.duration_minutes = fbt.duration_minutes;
               if (fbt.title) existing.title = fbt.title;
               if (userSub && (!existing.submission_id || new Date(userSub.submitted_at || 0) >= new Date(existing.submitted_at || 0))) {
@@ -217,10 +572,15 @@ router.get('/', authenticate, async (req, res) => {
       }
     }
 
+    // Batch / Classroom targeting filter for students
+    const visibleTests = req.user.role === 'ADMIN'
+      ? tests
+      : tests.filter(t => isBatchAllowed(req.user.batch, t.target_batches));
+
     const clientTz = req.headers['x-timezone-offset'] || req.query.tz;
     const now = new Date();
 
-    const formatted = tests.map(t => {
+    const formatted = visibleTests.map(t => {
       let subjectsList = [];
       try {
         subjectsList = typeof t.subjects === 'string' ? JSON.parse(t.subjects) : t.subjects;
@@ -228,7 +588,6 @@ router.get('/', authenticate, async (req, res) => {
         subjectsList = [t.subjects];
       }
 
-      // Compute scheduling window status with timezone awareness
       const startDate = parseWindowDate(t.window_start, clientTz);
       const endDate = parseWindowDate(t.window_end, clientTz);
 
@@ -238,6 +597,9 @@ router.get('/', authenticate, async (req, res) => {
       } else if (endDate && endDate < now) {
         windowStatus = 'EXPIRED';
       }
+
+      const targetBatches = parseTargetBatches(t.target_batches);
+      const scheme = resolveMarkingScheme(t.marking_scheme);
 
       return {
         id: t.id,
@@ -249,6 +611,9 @@ router.get('/', authenticate, async (req, res) => {
         subjects: subjectsList || [],
         hideResultsStudent: false,
         allowRetake: t.allow_retake !== 0,
+        markingScheme: scheme,
+        targetBatches,
+        tabSwitchLimit: Number(t.tab_switch_limit) || 0,
         createdAt: t.created_at,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
@@ -291,8 +656,116 @@ router.post('/:id/launch-ticket', authenticate, async (req, res) => {
 });
 
 /**
+ * POST /api/tests/:id/draft
+ * Save mid-exam progress & timer checkpoint (crash/reload recovery)
+ */
+router.post('/:id/draft', authenticate, async (req, res) => {
+  try {
+    const testId = String(req.params.id);
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    const {
+      answersJson = {},
+      currentIdx = 0,
+      remainingSec = 0,
+      violations = {}
+    } = req.body || {};
+
+    const draftKey = `${cleanEmail}_${testId}`;
+    const updatedAt = new Date().toISOString();
+    const answersStr = typeof answersJson === 'string' ? answersJson : JSON.stringify(answersJson || {});
+    const violStr = typeof violations === 'string' ? violations : JSON.stringify(violations || {});
+
+    await query.run(
+      `INSERT OR REPLACE INTO exam_drafts
+       (draft_key, user_email, test_id, answers_json, current_idx, remaining_sec, violations_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [draftKey, cleanEmail, testId, answersStr, Number(currentIdx) || 0, Math.max(0, Number(remainingSec) || 0), violStr, updatedAt]
+    ).catch(() => {});
+
+    if (firebaseStore.isAvailable() && cleanEmail) {
+      await firebaseStore.saveDraft(cleanEmail, testId, {
+        answersJson: answersStr,
+        currentIdx: Number(currentIdx) || 0,
+        remainingSec: Math.max(0, Number(remainingSec) || 0),
+        violations: typeof violations === 'string' ? JSON.parse(violations || '{}') : (violations || {}),
+        updatedAt
+      }).catch(() => {});
+    }
+
+    return res.json({ ok: true, updatedAt });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to save draft' });
+  }
+});
+
+router.delete('/:id/draft', authenticate, async (req, res) => {
+  try {
+    const testId = String(req.params.id);
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    await query.run(`DELETE FROM exam_drafts WHERE draft_key = ?`, [`${cleanEmail}_${testId}`]).catch(() => {});
+    if (firebaseStore.isAvailable() && cleanEmail) {
+      await firebaseStore.deleteDraft(cleanEmail, testId).catch(() => {});
+    }
+    return res.json({ ok: true });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to clear draft' });
+  }
+});
+
+/**
+ * GET /api/tests/:id/question/:qNum
+ * Fetch full single question (with diagram & options) for Mistake Notebook review
+ * Requires prior submission for that paper or Admin role.
+ */
+router.get('/:id/question/:qNum', authenticate, async (req, res) => {
+  try {
+    const testId = req.params.id;
+    const qNum = req.params.qNum;
+    const cleanEmail = (req.user.email || '').toLowerCase();
+    const sqliteUserId = req.user.sqliteId || req.user.id;
+
+    let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(testId);
+    }
+    if (!test) return res.status(404).json({ error: 'Test not found' });
+
+    if (req.user.role !== 'ADMIN') {
+      let hasSub = await query.get(
+        `SELECT s.id FROM submissions s LEFT JOIN users u ON u.id = s.user_id
+         WHERE s.test_id = ? AND (LOWER(u.email) = ? OR s.user_id = ?) LIMIT 1`,
+        [test.id, cleanEmail, sqliteUserId]
+      ).catch(() => null);
+      if (!hasSub && firebaseStore.isAvailable()) {
+        const subs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
+        hasSub = subs.find(s =>
+          String(s.test_id) === String(test.id) ||
+          (test.test_code && s.test_code && String(s.test_code) === String(test.test_code))
+        );
+      }
+      if (!hasSub) {
+        return res.status(403).json({ error: 'Question details unlock after test submission' });
+      }
+    }
+
+    const html = await loadTestHtml(test);
+    const detail = html ? extractSingleQuestionDetail(html, qNum) : null;
+    if (!detail) return res.status(404).json({ error: 'Question not found in paper' });
+
+    const overrides = normalizeKeyOverrides(test.key_overrides);
+    const ov = overrides[String(qNum)];
+    if (ov && ov.action === 'bonus') detail.answer = 'BONUS';
+    else if (ov && ov.action === 'override' && ov.answer) detail.answer = ov.answer;
+
+    return res.json({ question: detail });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to retrieve question details' });
+  }
+});
+
+/**
  * GET /api/tests/:id/run
- * Serves the CBT HTML file with security, proctoring & scheduling window enforcement
+ * Serves the CBT HTML file with security, proctoring, recovery & batch/window enforcement
  */
 router.get('/:id/run', authenticate, async (req, res) => {
   try {
@@ -307,10 +780,14 @@ router.get('/:id/run', authenticate, async (req, res) => {
       return res.status(404).send('<h3>Test not found or currently paused.</h3>');
     }
 
-    // Retrieve past submission for candidate (Rewatch Mode) unless retake requested
+    if (req.user.role !== 'ADMIN' && !isBatchAllowed(req.user.batch, test.target_batches)) {
+      return res.status(403).send(renderWindowNotice('UPCOMING', `${test.title} (Restricted to Specific Batch)`, new Date().toISOString()));
+    }
+
     const isRetake = req.query.retake === '1' || req.query.retake === 'true';
     let pastSubmission = null;
     const sqliteUserId = req.user.sqliteId || req.user.id;
+    const cleanEmail = (req.user.email || '').toLowerCase();
 
     if (!isRetake) {
       pastSubmission = await query.get(
@@ -319,7 +796,7 @@ router.get('/:id/run', authenticate, async (req, res) => {
          JOIN users u ON u.id = s.user_id
          WHERE s.test_id = ? AND (LOWER(u.email) = ? OR s.user_id = ?)
          ORDER BY s.submitted_at DESC, s.id DESC LIMIT 1`,
-        [test.id, (req.user.email || '').toLowerCase(), sqliteUserId]
+        [test.id, cleanEmail, sqliteUserId]
       ).catch(() => null);
 
       if (!pastSubmission && firebaseStore.isAvailable()) {
@@ -354,36 +831,17 @@ router.get('/:id/run', authenticate, async (req, res) => {
       return res.status(403).send(renderWindowNotice('EXPIRED', `${test.title} (Single Attempt Only — Retakes Locked)`, new Date().toISOString()));
     }
 
-    const fileName = test.file_name || `test_${test.id}.html`;
-    const filePath = path.join(uploadDir, fileName);
-    let html = '';
-
-    if (fs.existsSync(filePath)) {
-      html = fs.readFileSync(filePath, 'utf8');
-    } else if (test.html_content) {
-      html = test.html_content;
-      try { fs.writeFileSync(filePath, html, 'utf8'); } catch (e) {}
-    } else if (firebaseStore.isAvailable()) {
-      const cloudHtml = await firebaseStore.getTestHtml(test.id || test.test_code);
-      if (cloudHtml) {
-        html = cloudHtml;
-        try { fs.writeFileSync(filePath, html, 'utf8'); } catch (e) {}
-      }
-    }
-
-    if (!html) {
-      const bundled = path.join(__dirname, '..', 'uploads', 'sample_jee_main_2026.html');
-      if (fs.existsSync(bundled)) {
-        html = fs.readFileSync(bundled, 'utf8');
-      }
-    }
-
+    let html = await loadTestHtml(test);
     if (!html) {
       return res.status(404).send('<h3>Test file not found on server storage.</h3>');
     }
 
+    const markingScheme = resolveMarkingScheme(test.marking_scheme);
+    const keyOverrides = normalizeKeyOverrides(test.key_overrides);
+
     // Strip official answers from HTML source during active exam attempts (keeps full answers on Rewatch!)
     let serverGraded = false;
+    let savedDraft = null;
     if (!pastSubmission) {
       const extractedKeys = extractAnswerKeyMap(html);
       if (Object.keys(extractedKeys).length > 0) {
@@ -393,9 +851,52 @@ router.get('/:id/run', authenticate, async (req, res) => {
         html = stripAnswersFromHtml(html);
         serverGraded = true;
       }
+
+      // Load active mid-exam crash/reload recovery draft if one exists
+      const localDraft = await query.get(
+        `SELECT * FROM exam_drafts WHERE draft_key = ? OR draft_key = ?`,
+        [`${cleanEmail}_${test.id}`, `${cleanEmail}_${testId}`]
+      ).catch(() => null);
+      let fbDraft = null;
+      if (firebaseStore.isAvailable() && cleanEmail) {
+        fbDraft = await firebaseStore.getDraft(cleanEmail, test.id);
+      }
+      const picked = localDraft || fbDraft;
+      if (picked && Number(picked.remaining_sec ?? picked.remainingSec ?? 0) > 0) {
+        let parsedAns = {};
+        let parsedViol = {};
+        try {
+          const rawAns = picked.answers_json || picked.answersJson || '{}';
+          parsedAns = typeof rawAns === 'string' ? JSON.parse(rawAns) : rawAns;
+          const rawViol = picked.violations_json || picked.violations || '{}';
+          parsedViol = typeof rawViol === 'string' ? JSON.parse(rawViol) : rawViol;
+        } catch (e) {}
+        savedDraft = {
+          answers: parsedAns,
+          currentIdx: Number(picked.current_idx ?? picked.currentIdx ?? 0) || 0,
+          remainingSec: Number(picked.remaining_sec ?? picked.remainingSec ?? 0),
+          violations: parsedViol,
+          updatedAt: picked.updated_at || picked.updatedAt || null
+        };
+      }
+    } else {
+      // On Rewatch, compute authoritative server summary (so Custom Marking Scheme & Key Overrides reflect cleanly)
+      const { answerKeyMap } = await loadTestGradingContext(test, test.id);
+      const rewatchGraded = gradeSubmission(pastSubmission.answers_json, answerKeyMap, markingScheme, keyOverrides);
+      if (rewatchGraded) {
+        pastSubmission.serverSummary = {
+          totalScore: rewatchGraded.totalScore,
+          maxMarks: rewatchGraded.maxMarks,
+          correctCount: rewatchGraded.correctCount,
+          incorrectCount: rewatchGraded.incorrectCount,
+          unattemptedCount: rewatchGraded.unattemptedCount,
+          accuracy: rewatchGraded.accuracy,
+          subjectStats: rewatchGraded.subjectStats,
+          answerKey: rewatchGraded.answerKey
+        };
+      }
     }
 
-    // Create the security, proctoring, tools & sync bridge
     const bridgeCode = createBridgeScript(
       test.id,
       req.session.token,
@@ -406,11 +907,14 @@ router.get('/:id/run', authenticate, async (req, res) => {
         rollNo: `NTA-${String(req.user.id).slice(-6)}`,
         testCode: test.test_code,
         durationMinutes: test.duration_minutes,
-        allowRetake: Number(test.allow_retake) !== 0
+        allowRetake: Number(test.allow_retake) !== 0,
+        tabSwitchLimit: Number(test.tab_switch_limit) || 0,
+        markingScheme,
+        savedDraft,
+        userEmail: cleanEmail
       }
     );
 
-    // Inject before </body>
     if (html.includes('</body>')) {
       html = html.replace('</body>', `${bridgeCode}\n</body>`);
     } else {
@@ -427,7 +931,7 @@ router.get('/:id/run', authenticate, async (req, res) => {
 
 /**
  * POST /api/tests/:id/submit
- * Records student submission, scores, time taken, device info, and Proctoring Photos (Feature 2)
+ * Records student submission, server grades with marking scheme & overrides, clears active draft
  */
 router.post('/:id/submit', authenticate, async (req, res) => {
   try {
@@ -448,27 +952,12 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       test = await firebaseStore.getTest(testId);
     }
 
-    // Server-side authoritative answer key lookup & grading
-    let answerKeyMap = null;
-    if (firebaseStore.isAvailable()) {
-      answerKeyMap = await firebaseStore.getTestAnswers(test?.id || testId);
-    }
-    if (!answerKeyMap || Object.keys(answerKeyMap).length === 0) {
-      let rawHtml = null;
-      if (test?.file_name) {
-        const fp = path.join(uploadDir, test.file_name);
-        if (fs.existsSync(fp)) rawHtml = fs.readFileSync(fp, 'utf8');
-      }
-      if (!rawHtml && firebaseStore.isAvailable()) {
-        rawHtml = await firebaseStore.getTestHtml(test?.id || testId);
-      }
-      if (rawHtml) {
-        answerKeyMap = extractAnswerKeyMap(rawHtml);
-      }
-    }
+    const { answerKeyMap, markingScheme, keyOverrides } = await loadTestGradingContext(test, testId);
 
     let gradedAnswerKey = null;
-    const serverGraded = gradeSubmission(answersJson, answerKeyMap);
+    let subjectStats = [];
+    let questionResults = [];
+    const serverGraded = gradeSubmission(answersJson, answerKeyMap, markingScheme, keyOverrides);
     let maxMarks = ((test?.total_questions) || 75) * 4;
     let accuracy = 0;
 
@@ -480,6 +969,8 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       maxMarks = serverGraded.maxMarks;
       accuracy = serverGraded.accuracy;
       gradedAnswerKey = serverGraded.answerKey;
+      subjectStats = serverGraded.subjectStats || [];
+      questionResults = serverGraded.questionResults || [];
     } else {
       const totalAttempted = correctCount + incorrectCount;
       accuracy = totalAttempted > 0 ? parseFloat(((correctCount / totalAttempted) * 100).toFixed(1)) : 0;
@@ -493,7 +984,10 @@ router.post('/:id/submit', authenticate, async (req, res) => {
 
     const proctoringJson = typeof proctoringPhotos === 'string' ? proctoringPhotos : JSON.stringify(proctoringPhotos || []);
     const violationsJson = typeof violations === 'string' ? violations : JSON.stringify(violations || {});
+    const subjectStatsJson = JSON.stringify(subjectStats);
     const sqliteUserId = req.user.sqliteId || req.user.id;
+    const cleanEmail = (req.user.email || '').toLowerCase();
+
     let maxLocalSubId = 0;
     try {
       const maxRow = await query.get('SELECT MAX(id) AS maxId FROM submissions');
@@ -505,8 +999,8 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       await query.run(
         `INSERT OR REPLACE INTO submissions 
          (id, user_id, test_id, session_id, total_score, max_marks, correct_count, incorrect_count, 
-          unattempted_count, accuracy_percent, time_taken_sec, answers_json, proctoring_photos, violations_json, device_info)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          unattempted_count, accuracy_percent, time_taken_sec, answers_json, proctoring_photos, violations_json, subject_stats_json, device_info)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           submissionId,
           sqliteUserId,
@@ -522,6 +1016,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
           typeof answersJson === 'string' ? answersJson : JSON.stringify(answersJson),
           proctoringJson,
           violationsJson,
+          subjectStatsJson,
           deviceInfo
         ]
       );
@@ -529,7 +1024,6 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       console.error('SQLite submission insert error (falling back to Firebase):', e.message);
     }
 
-    // Sync submission to Firebase Realtime Database with globally unique submissionId
     if (firebaseStore.isAvailable()) {
       await firebaseStore.saveSubmission({
         id: submissionId,
@@ -549,9 +1043,16 @@ router.post('/:id/submit', authenticate, async (req, res) => {
         answers_json: typeof answersJson === 'string' ? answersJson : JSON.stringify(answersJson),
         proctoring_photos: proctoringPhotos || [],
         violations: violations || {},
+        subject_stats: subjectStats,
         device_info: deviceInfo,
         submitted_at: new Date().toISOString()
       }).catch(err => console.error('[Firebase] saveSubmission error:', err.message));
+    }
+
+    // Clear active crash-recovery draft once submitted
+    await query.run(`DELETE FROM exam_drafts WHERE draft_key IN (?, ?)`, [`${cleanEmail}_${test?.id || testId}`, `${cleanEmail}_${testId}`]).catch(() => {});
+    if (firebaseStore.isAvailable() && cleanEmail) {
+      firebaseStore.deleteDraft(cleanEmail, test?.id || testId).catch(() => {});
     }
 
     return res.json({
@@ -563,81 +1064,23 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       unattemptedCount,
       maxMarks,
       accuracy,
-      answerKey: gradedAnswerKey
+      answerKey: gradedAnswerKey,
+      subjectStats,
+      markingScheme,
+      serverSummary: {
+        totalScore,
+        correctCount,
+        incorrectCount,
+        unattemptedCount,
+        maxMarks,
+        accuracy,
+        subjectStats,
+        questionResults
+      }
     });
   } catch (error) {
     console.error('Submit test error:', error);
     return res.status(500).json({ error: 'Failed to record test submission' });
-  }
-});
-
-/**
- * GET /api/tests/my-attempts
- * Returns all past test attempts by this candidate with complete stats & analysis
- */
-router.get('/my-attempts', authenticate, async (req, res) => {
-  try {
-    const sqliteUserId = req.user.sqliteId || req.user.id;
-    let attempts = [];
-    try {
-      attempts = await query.all(
-        `SELECT s.*, COALESCE(t.title, 'CBT Paper') AS test_title, COALESCE(t.test_code, 'CBT') AS test_code
-         FROM submissions s
-         LEFT JOIN tests t ON t.id = s.test_id
-         WHERE s.user_id = ?
-         ORDER BY s.submitted_at DESC`,
-        [sqliteUserId]
-      );
-    } catch (e) {}
-
-    if (firebaseStore.isAvailable()) {
-      try {
-        const fbSubs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
-        if (fbSubs && fbSubs.length > 0) {
-          fbSubs.forEach(fs => {
-            const exists = attempts.find(a => String(a.id) === String(fs.id));
-            if (!exists) {
-              attempts.push({
-                id: fs.id,
-                test_id: fs.test_id,
-                test_title: fs.test_title || 'CBT Paper',
-                test_code: fs.test_code || 'CBT',
-                total_score: fs.total_score,
-                max_marks: fs.max_marks || 300,
-                correct_count: fs.correct_count || 0,
-                incorrect_count: fs.incorrect_count || 0,
-                unattempted_count: fs.unattempted_count || 0,
-                accuracy_percent: fs.accuracy_percent || 0,
-                time_taken_sec: fs.time_taken_sec || 0,
-                submitted_at: fs.submitted_at
-              });
-            }
-          });
-        }
-      } catch (e) {}
-    }
-
-    attempts.sort((a, b) => new Date(b.submitted_at || 0) - new Date(a.submitted_at || 0));
-
-    return res.json({
-      attempts: attempts.map(a => ({
-        id: a.id,
-        testId: a.test_id,
-        testTitle: a.test_title,
-        testCode: a.test_code,
-        totalScore: a.total_score,
-        maxMarks: a.max_marks || 300,
-        correct: a.correct_count || 0,
-        incorrect: a.incorrect_count || 0,
-        unattempted: a.unattempted_count || 0,
-        accuracy: a.accuracy_percent || 0,
-        timeTakenSec: a.time_taken_sec || 0,
-        submittedAt: a.submitted_at
-      }))
-    });
-  } catch (error) {
-    console.error('Fetch student attempts error:', error);
-    return res.status(500).json({ error: 'Failed to retrieve test history' });
   }
 });
 

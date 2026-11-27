@@ -177,7 +177,7 @@ async function authenticate(req, res, next) {
 
     // 2. Verify session in local SQLite database
     let session = await query.get(
-      `SELECT s.*, u.name, u.email, u.role, u.disabled AS user_disabled
+      `SELECT s.*, u.name, u.email, u.role, u.disabled AS user_disabled, u.batch AS user_batch
        FROM sessions s 
        JOIN users u ON u.id = s.user_id 
        WHERE s.token = ?`,
@@ -264,7 +264,8 @@ async function authenticate(req, res, next) {
       sqliteId: session.sqlite_user_id || session.user_id,
       name: (decoded && decoded.name) || session.name,
       email: ((decoded && decoded.email) || session.email || '').toLowerCase(),
-      role: (decoded && decoded.role) || session.role
+      role: (decoded && decoded.role) || session.role,
+      batch: (fbUser && fbUser.batch !== undefined ? fbUser.batch : null) ?? session.user_batch ?? (decoded && decoded.batch) ?? ''
     };
 
     req.session = {

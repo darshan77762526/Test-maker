@@ -71,6 +71,7 @@ window.AuthModule = {
         const email = document.getElementById('reg-email').value.trim();
         const password = document.getElementById('reg-password').value;
         const confirmPassword = document.getElementById('reg-confirm-password').value;
+        const batch = document.getElementById('reg-batch')?.value || '';
         const btn = document.getElementById('btn-submit-register');
 
         if (password !== confirmPassword) {
@@ -85,7 +86,7 @@ window.AuthModule = {
           const res = await fetch('/api/auth/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, email, password })
+            body: JSON.stringify({ name, email, password, batch })
           });
 
           const data = await App.safeJson(res);

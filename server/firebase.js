@@ -600,6 +600,93 @@ const firebaseStore = {
     } catch (e) {
       console.error('[Firebase] clearBroadcast error:', e.message);
     }
+  },
+
+  async updateSubmissionScore(subId, patch) {
+    const rtdb = initFirebase();
+    if (!rtdb || !subId || !patch) return;
+    try {
+      await rtdb.ref(`cbt/submissions/${String(subId)}`).update({
+        ...patch,
+        regradedAt: new Date().toISOString()
+      });
+    } catch (e) {
+      console.error('[Firebase] updateSubmissionScore error:', e.message);
+    }
+  },
+
+  // Mid-Exam Recovery Drafts
+  async saveDraft(email, testId, draft) {
+    const rtdb = initFirebase();
+    const eKey = safeKey(email);
+    const tKey = safeKey(testId);
+    if (!rtdb || !eKey || !tKey || !draft) return;
+    try {
+      await rtdb.ref(`cbt/drafts/${eKey}_${tKey}`).set({
+        ...draft,
+        user_email: String(email).trim().toLowerCase(),
+        test_id: String(testId),
+        updatedAt: new Date().toISOString()
+      });
+    } catch (e) {
+      console.error('[Firebase] saveDraft error:', e.message);
+    }
+  },
+
+  async getDraft(email, testId) {
+    const rtdb = initFirebase();
+    const eKey = safeKey(email);
+    const tKey = safeKey(testId);
+    if (!rtdb || !eKey || !tKey) return null;
+    try {
+      const snap = await rtdb.ref(`cbt/drafts/${eKey}_${tKey}`).once('value');
+      return snap.exists() ? snap.val() : null;
+    } catch (e) {
+      return null;
+    }
+  },
+
+  async deleteDraft(email, testId) {
+    const rtdb = initFirebase();
+    const eKey = safeKey(email);
+    const tKey = safeKey(testId);
+    if (!rtdb || !eKey || !tKey) return;
+    try {
+      await rtdb.ref(`cbt/drafts/${eKey}_${tKey}`).remove();
+    } catch (e) {}
+  },
+
+  // Personal Question Bookmarks / Mistake Notebook
+  async saveBookmark(email, bookmark) {
+    const rtdb = initFirebase();
+    const eKey = safeKey(email);
+    if (!rtdb || !eKey || !bookmark || !bookmark.id) return;
+    await rtdb.ref(`cbt/bookmarks/${eKey}/${safeKey(bookmark.id)}`).set({
+      ...bookmark,
+      user_email: String(email).trim().toLowerCase(),
+      updatedAt: new Date().toISOString()
+    });
+  },
+
+  async getBookmarks(email) {
+    const rtdb = initFirebase();
+    const eKey = safeKey(email);
+    if (!rtdb || !eKey) return [];
+    try {
+      const snap = await rtdb.ref(`cbt/bookmarks/${eKey}`).once('value');
+      const val = snap.val();
+      if (!val) return [];
+      return Object.values(val).sort((a, b) => new Date(b.createdAt || b.updatedAt || 0) - new Date(a.createdAt || a.updatedAt || 0));
+    } catch (e) {
+      return [];
+    }
+  },
+
+  async deleteBookmark(email, bookmarkId) {
+    const rtdb = initFirebase();
+    const eKey = safeKey(email);
+    if (!rtdb || !eKey || !bookmarkId) return;
+    await rtdb.ref(`cbt/bookmarks/${eKey}/${safeKey(bookmarkId)}`).remove();
   }
 };
 
