@@ -12,6 +12,10 @@
 function createBridgeScript(testId, userToken, userName, pastSubmission = null) {
   const safeTestId = JSON.stringify(String(testId));
   const safeUserToken = JSON.stringify(String(userToken || ''));
+  const safeUserName = String(userName || 'Candidate')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
   let safePastAnswers = 'null';
   try {
     if (pastSubmission && pastSubmission.answers_json) {
@@ -75,35 +79,51 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
   .cbt-bridge-btn:hover {
     background: #0369a1;
   }
-  #cbt-top-banner {
-    position: fixed;
-    top: 0;
-    right: 0;
-    z-index: 99999;
-    padding: 6px 16px;
-    background: rgba(15, 23, 42, 0.95);
-    border-bottom-left-radius: 8px;
-    border-left: 1px solid #334155;
-    border-bottom: 1px solid #334155;
-    font-size: 12px;
-    color: #94a3b8;
+  /* Sleek in-flow portal utility strip (hidden during active exam) */
+  #cbt-portal-strip {
+    width: 100%;
+    background: #0b1628;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    padding: 7px 18px;
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 12px;
-    font-family: 'Inter', sans-serif;
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-size: 12px;
+    color: #cbd5e1;
   }
-  #cbt-top-banner a {
-    color: #38bdf8;
-    text-decoration: none;
+  #cbt-portal-strip .cbt-strip-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 12px;
+    border-radius: 7px;
     font-weight: 600;
+    font-size: 12px;
+    text-decoration: none;
+    transition: background 0.15s ease, color 0.15s ease;
   }
-  #cbt-top-banner a:hover {
-    text-decoration: underline;
+  #cbt-portal-strip .cbt-strip-exit {
+    background: rgba(255, 255, 255, 0.08);
+    color: #f1f5f9;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+  }
+  #cbt-portal-strip .cbt-strip-exit:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+  #cbt-portal-strip .cbt-strip-retake {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fcd34d;
+    border: 1px solid rgba(245, 158, 11, 0.35);
+  }
+  #cbt-portal-strip .cbt-strip-retake:hover {
+    background: rgba(245, 158, 11, 0.28);
   }
   #cbt-toast-sync {
     display: none;
     position: fixed;
-    top: 56px;
+    top: 16px;
     right: 20px;
     z-index: 99999;
     background: #10b981;
@@ -158,24 +178,17 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
     transform: scale(0.97) !important;
     background-color: #075985 !important;
   }
-  #cbt-proctor-container {
-    display: none;
+  /* Hidden offscreen capture buffer: invisible to candidates while allowing frame decode */
+  #cbt-proctor-hidden {
     position: fixed;
-    bottom: 16px;
-    right: 16px;
-    z-index: 9999;
-    width: 140px;
-    border-radius: 10px;
+    left: -9999px;
+    top: -9999px;
+    width: 320px;
+    height: 240px;
+    opacity: 0;
+    pointer-events: none;
     overflow: hidden;
-    border: 2px solid #0284c7;
-    box-shadow: 0 10px 25px rgba(0,0,0,0.4);
-    background: #000;
-  }
-  #cbt-proctor-video {
-    width: 100%;
-    height: auto;
-    display: block;
-    transform: scaleX(-1);
+    z-index: -1;
   }
 </style>
 
@@ -184,29 +197,27 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
   <span id="cbt-broadcast-text">⚠ LIVE EXAMINATION ANNOUNCEMENT: Please read carefully</span>
 </div>
 
-<!-- Proctoring Webcam Stream Container (Feature 2) -->
-<div id="cbt-proctor-container">
-  <video id="cbt-proctor-video" autoplay playsinline muted></video>
-</div>
-<canvas id="cbt-proctor-canvas" width="320" height="240" style="display:none;"></canvas>
-
-<div id="cbt-top-banner">
-  <span>Candidate: <strong style="color:#f8fafc;">${userName}</strong></span>
-  <span>&bull;</span>
-  <span id="cbt-status-text" style="color:#22c55e;">● Live Session Verified</span>
-  <span id="cbt-proctor-badge" style="display:none; color:#38bdf8;">
-    <span>&bull;</span>
-    <span>📷 Proctor Active</span>
-  </span>
-  <span id="cbt-retake-container" style="display:none;">
-    <span>&bull;</span>
-    <a href="/api/tests/${testId}/run?token=${userToken}&retake=1" id="cbt-retake-btn" style="color:#fbbf24; font-weight:700;">↻ Retake Exam</a>
-  </span>
-  <span>&bull;</span>
-  <a href="/#/student" id="cbt-exit-btn">← Exit to Dashboard</a>
+<!-- Silent Offscreen Camera Elements (Never Visible to Student) -->
+<div id="cbt-proctor-hidden" aria-hidden="true">
+  <video id="cbt-proctor-video" width="320" height="240" autoplay playsinline muted></video>
+  <canvas id="cbt-proctor-canvas" width="320" height="240"></canvas>
 </div>
 
-<div id="cbt-toast-sync">✓ Attempt Saved & Secured to Cloud Portal</div>
+<!-- Aesthetic Non-Overlapping Portal Strip (Hidden Automatically During Active Exam) -->
+<div id="cbt-portal-strip">
+  <div style="display:flex; align-items:center; gap:10px;">
+    <a href="/#/student" id="cbt-exit-btn" class="cbt-strip-btn cbt-strip-exit">← Back to Dashboard</a>
+    <span id="cbt-strip-mode" style="display:none; color:#38bdf8; font-weight:600;"></span>
+  </div>
+  <div style="display:flex; align-items:center; gap:10px;">
+    <span style="color:#94a3b8; font-size:11px;">Candidate: <strong style="color:#f8fafc;">${safeUserName}</strong></span>
+    <span id="cbt-retake-container" style="display:none;">
+      <a href="/api/tests/${testId}/run?token=${encodeURIComponent(userToken || '')}&retake=1" id="cbt-retake-btn" class="cbt-strip-btn cbt-strip-retake">↻ Retake Exam</a>
+    </span>
+  </div>
+</div>
+
+<div id="cbt-toast-sync">✓ Attempt Saved &amp; Secured to Cloud Portal</div>
 
 <div id="cbt-bridge-overlay" onclick="localStorage.clear(); window.location.href='/#/login';" style="cursor:pointer;">
   <div class="cbt-bridge-card" onclick="localStorage.clear(); window.location.href='/#/login';" style="border: 2px solid #ef4444; border-radius: 24px; padding: 40px 32px; box-shadow: 0 25px 60px rgba(239, 68, 68, 0.4); max-width: 520px; width: 90%; background: #0f172a; cursor: pointer;">
@@ -227,8 +238,47 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
   const PAST_ANSWERS = ${safePastAnswers};
   let isExamSubmitted = false;
   let heartbeatTimer = null;
-  let proctorStream = null;
+  let activeStream = null;
   const proctoringSnapshots = [];
+
+  // Move strip to top of body cleanly (in flow, never overlapping NTA headers)
+  const portalStrip = document.getElementById('cbt-portal-strip');
+  if (portalStrip && document.body) {
+    document.body.insertBefore(portalStrip, document.body.firstChild);
+  }
+
+  function updateExamChromeVisibility(isExamActive) {
+    if (portalStrip) {
+      portalStrip.style.display = isExamActive ? 'none' : 'flex';
+    }
+    if (isExamActive) {
+      ensureExamHeaderExitButton();
+    }
+  }
+
+  // Aesthetic inline Exit button placed neatly inside the exam header action group
+  function ensureExamHeaderExitButton() {
+    if (document.getElementById('cbt-exam-inline-exit')) return;
+    const examView = document.getElementById('view-exam');
+    if (!examView) return;
+    const submitBtn = examView.querySelector('#btn-open-submit, #btn-submit-exam-top');
+    const actionGroup = submitBtn ? submitBtn.parentElement : null;
+    if (!actionGroup) return;
+
+    const exitBtn = document.createElement('button');
+    exitBtn.id = 'cbt-exam-inline-exit';
+    exitBtn.type = 'button';
+    exitBtn.className = 'px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition';
+    exitBtn.innerText = 'Exit';
+    exitBtn.title = 'Exit back to Student Portal';
+    exitBtn.addEventListener('click', () => {
+      if (isExamSubmitted || confirm('Exit this exam session and return to the dashboard?')) {
+        isExamSubmitted = true;
+        window.location.href = '/#/student';
+      }
+    });
+    actionGroup.insertBefore(exitBtn, actionGroup.firstChild);
+  }
 
   function showOverlay(title, msg, badge) {
     const overlay = document.getElementById('cbt-bridge-overlay');
@@ -270,11 +320,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
       if (data.activeBroadcast && data.activeBroadcast.active && data.activeBroadcast.message) {
         broadcastText.innerText = '📢 [OFFICIAL EXAM ERRATA]: ' + data.activeBroadcast.message;
         broadcastBar.style.display = 'block';
-        if (data.activeBroadcast.level === 'warning') {
-          broadcastBar.className = 'warning';
-        } else {
-          broadcastBar.className = '';
-        }
+        broadcastBar.className = data.activeBroadcast.level === 'warning' ? 'warning' : '';
       } else {
         broadcastBar.style.display = 'none';
       }
@@ -287,67 +333,100 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
   heartbeatTimer = setInterval(sendHeartbeat, 3000);
   setTimeout(sendHeartbeat, 1000);
 
-  // 2. Automated Proctoring Webcam Capture (Feature 2)
-  async function initProctoring() {
-    if (PAST_ANSWERS) return; // Do not record webcam in rewatch mode
-    try {
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        proctorStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' }
-        });
-        const video = document.getElementById('cbt-proctor-video');
-        if (video) {
-          video.srcObject = proctorStream;
-          video.play().catch(() => {});
-        }
-        document.getElementById('cbt-proctor-badge').style.display = 'inline';
-        document.getElementById('cbt-proctor-container').style.display = 'block';
-
-        // Capture initial entry frame
-        setTimeout(() => takeProctorSnapshot('exam_entry'), 1800);
-        // Periodic snapshot at 15 minutes
-        setTimeout(() => takeProctorSnapshot('midway_check'), 15 * 60 * 1000);
-      }
-    } catch (err) {
-      console.log('Webcam proctoring permission deferred or unavailable:', err.message);
+  // 2. Silent Two-Point Webcam Capture (Only on Proceed & Submit, Zero Preview UI)
+  function stopActiveStream() {
+    if (activeStream) {
+      try {
+        activeStream.getTracks().forEach(t => t.stop());
+      } catch (e) {}
+      activeStream = null;
     }
+    const video = document.getElementById('cbt-proctor-video');
+    if (video) video.srcObject = null;
   }
 
-  function takeProctorSnapshot(triggerName) {
+  async function captureSilentSnapshot(triggerName) {
+    if (PAST_ANSWERS) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    let stream = null;
     try {
+      stream = await Promise.race([
+        navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+          audio: false
+        }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Camera timeout')), 3000))
+      ]);
+      activeStream = stream;
+
       const video = document.getElementById('cbt-proctor-video');
       const canvas = document.getElementById('cbt-proctor-canvas');
-      if (!video || !canvas || !proctorStream) return;
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(video, 0, 0, 320, 240);
-      const dataUri = canvas.toDataURL('image/jpeg', 0.65);
-      proctoringSnapshots.push({
-        trigger: triggerName,
-        timestamp: new Date().toISOString(),
-        photo: dataUri
+      if (!video || !canvas || !stream) return;
+
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          setTimeout(resolve, 350);
+        };
+        if (video.readyState >= 2 && video.videoWidth > 0) {
+          finish();
+        } else {
+          video.onloadeddata = finish;
+          video.onplaying = finish;
+          setTimeout(finish, 900);
+        }
       });
-    } catch (e) {
-      console.warn('Proctor snapshot error:', e);
+
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUri = canvas.toDataURL('image/jpeg', 0.65);
+      if (dataUri && dataUri.length > 500) {
+        proctoringSnapshots.push({
+          trigger: triggerName,
+          timestamp: new Date().toISOString(),
+          photo: dataUri
+        });
+      }
+    } catch (err) {
+      console.log('Silent snapshot skipped:', err.message);
+    } finally {
+      if (stream) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+      }
+      if (activeStream === stream) activeStream = null;
+      const video = document.getElementById('cbt-proctor-video');
+      if (video) video.srcObject = null;
     }
   }
 
-  // 3. Test Submission & Sync with Proctoring Photos
+  // 3. Test Submission & Sync with Entry + Submit Snapshots
   async function handleExamSubmission() {
     if (isExamSubmitted) return;
     isExamSubmitted = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
 
-    // Take final completion proctor snapshot
-    takeProctorSnapshot('exam_submit');
-
-    // Call native renderResults first to ensure UI and metrics are computed
+    // Ensure results screen is displayed if not already shown by native submitExam
     try {
-      if (typeof window.renderResults === 'function') {
-        window.renderResults();
+      const resView = document.getElementById('view-results');
+      if (!resView || resView.classList.contains('hidden')) {
+        if (typeof window.showScreen === 'function') window.showScreen('results');
+        if (typeof window.renderResults === 'function') window.renderResults();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
-    } catch (e) {
-      console.warn('renderResults error:', e);
-    }
+    } catch (e) {}
+
+    updateExamChromeVisibility(false);
+    const retakeCont = document.getElementById('cbt-retake-container');
+    if (retakeCont) retakeCont.style.display = 'inline';
+
+    // Capture silent submit verification frame (camera closes immediately afterwards)
+    await captureSilentSnapshot('exam_submit');
+    stopActiveStream();
 
     // Collect response state
     let totalScore = 0;
@@ -423,14 +502,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
       setTimeout(() => { toast.style.display = 'none'; }, 4000);
     }
 
-    // Stop webcam stream cleanly
-    if (proctorStream) {
-      proctorStream.getTracks().forEach(t => t.stop());
-      const pCont = document.getElementById('cbt-proctor-container');
-      if (pCont) pCont.style.display = 'none';
-    }
-
-    // Save to server & cloud Firebase
+    // Save to server & cloud Firebase (includes both exam_entry and exam_submit snapshots)
     try {
       await fetch('/api/tests/' + TEST_ID + '/submit', {
         method: 'POST',
@@ -443,20 +515,17 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
     } catch (err) {
       console.error('Failed to sync submission to server:', err);
     }
-
-    // Show Retake Button in Top Banner
-    const retakeCont = document.getElementById('cbt-retake-container');
-    if (retakeCont) retakeCont.style.display = 'inline';
-
-    // Always show full detailed analysis to candidate
-    try {
-      if (typeof window.showScreen === 'function') window.showScreen('results');
-      if (typeof window.renderResults === 'function') window.renderResults();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    } catch (e) {}
   }
 
-  // Hook into submitExam
+  // Hook into submitExam and native showScreen
+  const originalShowScreen = window.showScreen;
+  window.showScreen = function(name) {
+    if (typeof originalShowScreen === 'function') {
+      try { originalShowScreen.apply(this, arguments); } catch (e) {}
+    }
+    updateExamChromeVisibility(name === 'exam');
+  };
+
   const originalSubmitExam = window.submitExam;
   window.submitExam = function() {
     if (typeof originalSubmitExam === 'function') {
@@ -497,13 +566,14 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
 
       if (chk) chk.checked = true;
 
-      // Instant DOM screen transition without any lag
+      // Instant DOM screen transition without any lag; hide portal top strip during active exam
       const vInst = document.getElementById('view-instructions');
       const vExam = document.getElementById('view-exam');
       const vRes = document.getElementById('view-results');
       if (vInst) vInst.classList.add('hidden');
       if (vExam) vExam.classList.remove('hidden');
       if (vRes) vRes.classList.add('hidden');
+      updateExamChromeVisibility(true);
       window.scrollTo({ top: 0, behavior: 'instant' });
 
       // Request device-wide fullscreen mode upon proceeding
@@ -539,10 +609,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
         }
       }
 
-      // Non-blocking background proctoring warm-up
-      setTimeout(() => {
-        initProctoring();
-      }, 400);
+      // Silent 1-frame capture when clicking Proceed to Exam, then immediately turns off camera
+      captureSilentSnapshot('exam_entry');
     }
 
     if (chk) {
@@ -591,14 +659,14 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
     }
   }, 250);
 
-  window.addEventListener('DOMContentLoaded', () => {
+  function initPostLoadHooks() {
     // 5. Rewatch & Review Mode for previously submitted attempts
     if (PAST_ANSWERS) {
       isExamSubmitted = true;
-      const statusText = document.getElementById('cbt-status-text');
-      if (statusText) {
-        statusText.innerHTML = '● Reviewing Saved Attempt';
-        statusText.style.color = '#38bdf8';
+      const modeBadge = document.getElementById('cbt-strip-mode');
+      if (modeBadge) {
+        modeBadge.textContent = 'Reviewing Saved Attempt';
+        modeBadge.style.display = 'inline';
       }
       const retakeContainer = document.getElementById('cbt-retake-container');
       if (retakeContainer) retakeContainer.style.display = 'inline';
@@ -606,36 +674,42 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
       setTimeout(() => {
         try {
           const runtimeState = typeof state !== 'undefined' ? state : window.state;
-          if (runtimeState) {
-            runtimeState.answers = typeof PAST_ANSWERS === 'string' ? JSON.parse(PAST_ANSWERS) : PAST_ANSWERS;
-            if (typeof window.showScreen === 'function') window.showScreen('results');
-            if (typeof window.renderResults === 'function') window.renderResults();
+          const parsedPast = typeof PAST_ANSWERS === 'string' ? JSON.parse(PAST_ANSWERS) : PAST_ANSWERS;
+          if (runtimeState && runtimeState.answers && parsedPast) {
+            Object.keys(runtimeState.answers).forEach((k) => {
+              if (parsedPast[k]) runtimeState.answers[k] = parsedPast[k];
+            });
+          } else if (runtimeState && parsedPast) {
+            runtimeState.answers = parsedPast;
           }
+          if (typeof window.showScreen === 'function') window.showScreen('results');
+          if (typeof window.renderResults === 'function') window.renderResults();
         } catch (e) {
           console.error('Error loading saved attempt:', e);
         }
-      }, 300);
-    } else {
-      // Prompt for camera warm-up on fresh test load
-      setTimeout(initProctoring, 1000);
+      }, 250);
     }
 
     const confirmBtn = document.getElementById('btn-confirm-submit');
     if (confirmBtn) {
       confirmBtn.addEventListener('click', () => {
-        setTimeout(handleExamSubmission, 200);
+        setTimeout(handleExamSubmission, 100);
       });
     }
-  });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initPostLoadHooks);
+  } else {
+    initPostLoadHooks();
+  }
 
   window.addEventListener('beforeunload', function(e) {
     if (!isExamSubmitted) {
       e.preventDefault();
       e.returnValue = 'You have an active exam session. Are you sure you want to exit?';
     }
-    if (proctorStream) {
-      proctorStream.getTracks().forEach(t => t.stop());
-    }
+    stopActiveStream();
   });
 })();
 </script>
