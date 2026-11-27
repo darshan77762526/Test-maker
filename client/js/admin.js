@@ -5,6 +5,7 @@
  */
 window.AdminModule = {
   activeSessionsInterval: null,
+  selectedUploadFile: null,
 
   init() {
     this.bindTabs();
@@ -57,11 +58,67 @@ window.AdminModule = {
     if (dismissBtn) dismissBtn.addEventListener('click', closeModal);
   },
 
+  readFileText(file) {
+    if (typeof file.text === 'function') {
+      return file.text();
+    }
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read file from device storage. If stored in iCloud, download it locally first.'));
+      reader.readAsText(file, 'utf-8');
+    });
+  },
+
+  async tryGzipBase64(text) {
+    if (typeof CompressionStream === 'undefined') return null;
+    try {
+      const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+      const buf = await new Response(stream).arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      const sliceSize = 32768;
+      for (let i = 0; i < bytes.length; i += sliceSize) {
+        const sub = bytes.subarray(i, i + sliceSize);
+        binary += String.fromCharCode.apply(null, sub);
+      }
+      return btoa(binary);
+    } catch (e) {
+      return null;
+    }
+  },
+
+  setUploadProgress(visible, label = '', pct = 0) {
+    const box = document.getElementById('upload-progress-box');
+    const lbl = document.getElementById('upload-progress-label');
+    const pctEl = document.getElementById('upload-progress-pct');
+    const bar = document.getElementById('upload-progress-bar');
+    if (!box) return;
+    if (!visible) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    if (lbl) lbl.innerText = label;
+    if (pctEl) pctEl.innerText = `${pct}%`;
+    if (bar) bar.style.width = `${pct}%`;
+  },
+
   bindUploadForm() {
     const dropZone = document.getElementById('drop-zone');
     const fileInput = document.getElementById('upload-file');
     const fileNameDisplay = document.getElementById('file-name-display');
     const form = document.getElementById('form-upload-test');
+
+    const updateSelectedFile = (file) => {
+      this.selectedUploadFile = file || null;
+      if (file && fileNameDisplay) {
+        const mb = (file.size / 1024 / 1024).toFixed(2);
+        fileNameDisplay.innerHTML = `<span class="text-sky-700 font-bold">${file.name}</span> (${mb} MB)`;
+      } else if (fileNameDisplay) {
+        fileNameDisplay.innerText = 'Click or drag & drop CBT HTML here';
+      }
+    };
 
     if (dropZone && fileInput) {
       dropZone.addEventListener('click', () => fileInput.click());
@@ -80,72 +137,185 @@ window.AdminModule = {
       dropZone.addEventListener('drop', (e) => {
         e.preventDefault();
         dropZone.classList.remove('border-sky-500', 'bg-sky-50');
-        if (e.dataTransfer.files.length > 0) {
-          fileInput.files = e.dataTransfer.files;
-          updateFileName();
+        const dropped = e.dataTransfer?.files?.[0];
+        if (dropped) {
+          try { fileInput.files = e.dataTransfer.files; } catch (err) {}
+          updateSelectedFile(dropped);
         }
       });
 
-      fileInput.addEventListener('change', updateFileName);
-
-      function updateFileName() {
-        if (fileInput.files && fileInput.files[0]) {
-          fileNameDisplay.innerHTML = `<span class="text-sky-700 font-bold">${fileInput.files[0].name}</span> (${(fileInput.files[0].size / 1024 / 1024).toFixed(2)} MB)`;
-        }
-      }
+      fileInput.addEventListener('change', () => {
+        updateSelectedFile(fileInput.files?.[0] || null);
+      });
     }
 
     if (form) {
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        if (!fileInput.files || !fileInput.files[0]) {
-          App.toast('Please select an HTML test file to upload', 'error');
+        const file = this.selectedUploadFile || fileInput?.files?.[0];
+        if (!file) {
+          App.toast('Please select an HTML (.html / .htm) CBT test file to upload', 'error');
+          return;
+        }
+
+        const lowerName = (file.name || '').toLowerCase();
+        const lowerType = (file.type || '').toLowerCase();
+        if (lowerName.endsWith('.pdf') || lowerType === 'application/pdf') {
+          App.toast('PDF files must be converted to CBT HTML first. Please upload a .html / .htm CBT paper.', 'error');
+          return;
+        }
+
+        if (file.size > 50 * 1024 * 1024) {
+          App.toast('File exceeds the 50MB maximum limit.', 'error');
+          return;
+        }
+
+        const authToken = String(App.token || '').replace(/[\r\n]/g, '').trim();
+        if (!authToken) {
+          App.toast('Administrator session missing. Please log in again.', 'error');
           return;
         }
 
         const btn = document.getElementById('btn-submit-upload');
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Parsing & publishing CBT paper...</span>';
-
-        const formData = new FormData();
-        formData.append('testFile', fileInput.files[0]);
-        formData.append('title', document.getElementById('upload-title').value.trim());
-        formData.append('durationMinutes', document.getElementById('upload-duration').value.trim());
-
-        const hideResultsRadio = document.querySelector('input[name="hideResults"]:checked');
-        formData.append('hideResultsStudent', hideResultsRadio ? hideResultsRadio.value : '0');
-
-        // Window Scheduling (Feature 3) - Normalize datetime-local to ISO UTC
-        const toIsoUtc = (val) => {
-          if (!val) return null;
-          const d = new Date(val);
-          return isNaN(d.getTime()) ? val : d.toISOString();
-        };
-
-        const wStart = document.getElementById('upload-window-start')?.value;
-        const wEnd = document.getElementById('upload-window-end')?.value;
-        if (wStart) formData.append('windowStart', toIsoUtc(wStart));
-        if (wEnd) formData.append('windowEnd', toIsoUtc(wEnd));
+        this.setUploadProgress(true, 'Reading test file...', 10);
 
         try {
-          const res = await fetch('/api/admin/upload', {
-            method: 'POST',
-            headers: { 'Authorization': 'Bearer ' + App.token },
-            body: formData
-          });
+          const htmlContent = await this.readFileText(file);
+          if (!htmlContent || !htmlContent.trim()) {
+            throw new Error('Selected file is empty or unreadable.');
+          }
+          if (htmlContent.startsWith('%PDF-')) {
+            throw new Error('This file is a raw PDF binary. Please upload an exported CBT .html file.');
+          }
+          const isHtmlExt = /\.(html?|xhtml)$/i.test(lowerName) || lowerType.includes('html');
+          const looksLikeHtml = /<(?:!doctype|html|head|body|script|div)/i.test(htmlContent.slice(0, 8192));
+          if (!isHtmlExt && !looksLikeHtml) {
+            throw new Error('Only .html / .htm CBT exam files are supported.');
+          }
 
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'Failed to upload test file');
+          const title = document.getElementById('upload-title').value.trim();
+          const durationRaw = document.getElementById('upload-duration').value.trim();
+          if (durationRaw && (isNaN(parseInt(durationRaw, 10)) || parseInt(durationRaw, 10) < 1)) {
+            throw new Error('Duration must be at least 1 minute.');
+          }
 
+          const hideResultsRadio = document.querySelector('input[name="hideResults"]:checked');
+          const hideResultsStudent = hideResultsRadio ? hideResultsRadio.value : '0';
+
+          const toIsoUtc = (val) => {
+            if (!val) return null;
+            const d = new Date(val);
+            return isNaN(d.getTime()) ? val : d.toISOString();
+          };
+          const wStart = document.getElementById('upload-window-start')?.value;
+          const wEnd = document.getElementById('upload-window-end')?.value;
+          const windowStart = wStart ? toIsoUtc(wStart) : null;
+          const windowEnd = wEnd ? toIsoUtc(wEnd) : null;
+
+          const headers = {
+            'Authorization': 'Bearer ' + authToken,
+            'Content-Type': 'application/json'
+          };
+
+          const singleLimit = 1800000;
+          let resultData = null;
+
+          if (htmlContent.length <= singleLimit) {
+            this.setUploadProgress(true, 'Uploading & publishing test...', 60);
+            const res = await fetch('/api/admin/upload', {
+              method: 'POST',
+              headers,
+              body: JSON.stringify({
+                fileName: file.name,
+                htmlContent,
+                title,
+                durationMinutes: durationRaw,
+                hideResultsStudent,
+                windowStart,
+                windowEnd
+              })
+            });
+            resultData = await App.safeJson(res);
+            if (!res.ok) throw new Error(resultData.error || 'Failed to upload test file');
+          } else {
+            this.setUploadProgress(true, 'Compressing large CBT file...', 25);
+            const gzB64 = await this.tryGzipBase64(htmlContent);
+
+            if (gzB64 && gzB64.length <= singleLimit) {
+              this.setUploadProgress(true, 'Uploading compressed test...', 65);
+              const res = await fetch('/api/admin/upload', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  fileName: file.name,
+                  gzipBase64: gzB64,
+                  title,
+                  durationMinutes: durationRaw,
+                  hideResultsStudent,
+                  windowStart,
+                  windowEnd
+                })
+              });
+              resultData = await App.safeJson(res);
+              if (!res.ok) throw new Error(resultData.error || 'Failed to upload compressed test file');
+            } else {
+              const payloadStr = gzB64 || htmlContent;
+              const isGzipBase64 = !!gzB64;
+              const chunkSize = 1200000;
+              const totalChunks = Math.ceil(payloadStr.length / chunkSize);
+              const uploadId = 'up_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+
+              for (let i = 0; i < totalChunks; i++) {
+                const pct = 30 + Math.round(((i + 1) / totalChunks) * 55);
+                this.setUploadProgress(true, `Uploading part ${i + 1} of ${totalChunks}...`, pct);
+                const chunkRes = await fetch('/api/admin/upload/chunk', {
+                  method: 'POST',
+                  headers,
+                  body: JSON.stringify({
+                    uploadId,
+                    chunkIndex: i,
+                    totalChunks,
+                    data: payloadStr.slice(i * chunkSize, (i + 1) * chunkSize)
+                  })
+                });
+                const chunkJson = await App.safeJson(chunkRes);
+                if (!chunkRes.ok) throw new Error(chunkJson.error || `Chunk ${i + 1} upload failed`);
+              }
+
+              this.setUploadProgress(true, 'Finalizing & saving paper to cloud...', 92);
+              const finRes = await fetch('/api/admin/upload/finalize', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  uploadId,
+                  totalChunks,
+                  isGzipBase64,
+                  fileName: file.name,
+                  title,
+                  durationMinutes: durationRaw,
+                  hideResultsStudent,
+                  windowStart,
+                  windowEnd
+                })
+              });
+              resultData = await App.safeJson(finRes);
+              if (!finRes.ok) throw new Error(resultData.error || 'Failed to finalize test upload');
+            }
+          }
+
+          this.setUploadProgress(true, 'Published successfully!', 100);
           App.toast('Test paper successfully published and parsed!', 'success');
           form.reset();
-          fileNameDisplay.innerText = 'Click or drag & drop CBT HTML here';
+          updateSelectedFile(null);
 
           this.loadStats();
           document.querySelector('[data-target="admin-tab-tests"]')?.click();
         } catch (err) {
-          App.toast(err.message, 'error');
+          App.toast(err.message || 'Upload failed', 'error');
         } finally {
+          this.setUploadProgress(false);
           btn.disabled = false;
           btn.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i><span>Publish CBT Paper</span>';
         }
@@ -179,7 +349,7 @@ window.AdminModule = {
             },
             body: JSON.stringify({ message: msg, level })
           });
-          const data = await res.json();
+          const data = await App.safeJson(res);
           if (!res.ok) throw new Error(data.error);
 
           App.toast('Live emergency broadcast dispatched!', 'success');
@@ -215,7 +385,7 @@ window.AdminModule = {
       const res = await fetch('/api/admin/broadcast', {
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       const statusText = document.getElementById('admin-current-broadcast-text');
       const clearBtn = document.getElementById('btn-admin-clear-broadcast');
 
@@ -250,7 +420,7 @@ window.AdminModule = {
       const res = await fetch('/api/admin/stats', {
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (res.ok) {
         document.getElementById('stat-active-sessions').innerText = data.liveActiveSessions;
         document.getElementById('stat-total-students').innerText = data.totalStudents;
@@ -272,7 +442,7 @@ window.AdminModule = {
       const res = await fetch('/api/admin/sessions', {
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (!res.ok) throw new Error(data.error || 'Failed to fetch sessions');
 
       const sessions = data.sessions || [];
@@ -325,7 +495,7 @@ window.AdminModule = {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (res.ok) {
         App.toast('Candidate session forcefully terminated', 'info');
         this.loadSessions();
@@ -348,7 +518,7 @@ window.AdminModule = {
       const res = await fetch('/api/admin/results', {
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (!res.ok) throw new Error(data.error);
 
       const results = data.results || [];
@@ -397,7 +567,7 @@ window.AdminModule = {
       const res = await fetch(`/api/admin/results/${submissionId}`, {
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (!res.ok) throw new Error(data.error);
 
       const sub = data.submission;
@@ -479,7 +649,7 @@ window.AdminModule = {
       const res = await fetch('/api/admin/tests', {
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (!res.ok) throw new Error(data.error);
 
       const tests = data.tests || [];
@@ -551,7 +721,7 @@ window.AdminModule = {
         method: 'DELETE',
         headers: { 'Authorization': 'Bearer ' + App.token }
       });
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (res.ok) {
         App.toast('Test paper deleted successfully', 'success');
         this.loadTests();

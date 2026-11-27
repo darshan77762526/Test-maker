@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 const multer = require('multer');
 const { query } = require('../db');
 const { authenticate, requireAdmin } = require('../middleware/auth');
@@ -11,32 +12,175 @@ const firebaseStore = require('../firebase');
 // Apply admin guard across all admin endpoints
 router.use(authenticate, requireAdmin);
 
-// Multer storage configuration
-const uploadDir = process.env.UPLOAD_DIR || (process.env.VERCEL ? '/tmp/uploads' : path.join(__dirname, '..', 'uploads'));
+const isVercel = !!process.env.VERCEL;
+const envUploadDir = process.env.UPLOAD_DIR;
+const uploadDir = isVercel
+  ? (envUploadDir && envUploadDir.startsWith('/tmp') ? envUploadDir : '/tmp/uploads')
+  : (envUploadDir || path.join(__dirname, '..', 'uploads'));
+
 if (!fs.existsSync(uploadDir)) {
   try { fs.mkdirSync(uploadDir, { recursive: true }); } catch (e) {}
 }
 
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadDir),
-  filename: (req, file, cb) => {
-    const cleanName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e6);
-    cb(null, `${uniqueSuffix}_${cleanName}`);
-  }
-});
-
+// Memory storage avoids ephemeral disk ENOENT/EROFS failures on serverless containers
 const upload = multer({
-  storage,
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max file size
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    if (file.originalname.endsWith('.html') || file.mimetype === 'text/html') {
+    const name = (file.originalname || '').toLowerCase();
+    const mime = (file.mimetype || '').toLowerCase();
+    const isHtml = /\.(html?|xhtml)$/i.test(name) || mime === 'text/html' || mime === 'application/xhtml+xml';
+    if (isHtml) {
       cb(null, true);
     } else {
-      cb(new Error('Only .html CBT exam files are allowed!'), false);
+      const err = new Error('Only .html or .htm CBT exam files are allowed (PDFs must be converted to HTML first).');
+      err.statusCode = 400;
+      cb(err, false);
     }
   }
 });
+
+// Local fallback store for chunked uploads if Firebase is unavailable
+const localChunkStore = new Map();
+
+function singleUploadMiddleware(req, res, next) {
+  // Allow application/json uploads cleanly without invoking multer
+  if (req.is('application/json')) {
+    return next();
+  }
+  upload.single('testFile')(req, res, (err) => {
+    if (err) {
+      const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : (err.statusCode || 400);
+      return res.status(status).json({ error: err.message || 'Invalid file upload' });
+    }
+    return next();
+  });
+}
+
+function normalizeWindowDate(val) {
+  if (!val) return null;
+  val = String(val).trim();
+  if (!val) return null;
+  if (val.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(val)) return val;
+  const istDate = new Date(val.replace(' ', 'T') + '+05:30');
+  if (!isNaN(istDate.getTime())) return istDate.toISOString();
+  const d = new Date(val);
+  return !isNaN(d.getTime()) ? d.toISOString() : val;
+}
+
+async function generateUniqueTestId() {
+  let maxId = 0;
+  try {
+    const row = await query.get('SELECT MAX(id) AS maxId FROM tests');
+    if (row && row.maxId) maxId = Math.max(maxId, Number(row.maxId) || 0);
+  } catch (e) {}
+  if (firebaseStore.isAvailable()) {
+    try {
+      const fbTests = await firebaseStore.getTests();
+      for (const t of fbTests) {
+        const tid = Number(t.id);
+        if (!isNaN(tid)) maxId = Math.max(maxId, tid);
+      }
+    } catch (e) {}
+  }
+  return Math.max(maxId + 1, Date.now());
+}
+
+async function publishParsedTest({
+  fileContent,
+  originalName = 'uploaded_test.html',
+  titleOverride = '',
+  durationOverride = '',
+  descriptionOverride = '',
+  testCodeOverride = '',
+  hideResultsStudent = '0',
+  windowStartRaw = null,
+  windowEndRaw = null
+}) {
+  if (!fileContent || typeof fileContent !== 'string' || !fileContent.trim()) {
+    const err = new Error('Uploaded file is empty.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Guard against binary PDFs renamed to .html
+  if (fileContent.startsWith('%PDF-')) {
+    const err = new Error('This is a raw PDF binary. Please convert it to a CBT HTML file first or upload a valid .html file.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const parsed = parseCbtHtml(fileContent, originalName);
+  const title = (titleOverride && titleOverride.trim()) || parsed.title;
+  const durationMinutes = parseInt(durationOverride, 10) || parsed.durationMinutes;
+  const hideResults = hideResultsStudent === '1' || hideResultsStudent === true || hideResultsStudent === 1 ? 1 : 0;
+  const windowStart = normalizeWindowDate(windowStartRaw);
+  const windowEnd = normalizeWindowDate(windowEndRaw);
+
+  let testCode = testCodeOverride ? testCodeOverride.trim() : '';
+  if (!testCode) {
+    testCode = 'CBT_' + Math.random().toString(36).substring(2, 8).toUpperCase();
+  }
+
+  const cleanBase = String(originalName || 'test.html').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const storedFileName = `${Date.now()}_${cleanBase}`;
+  const testId = await generateUniqueTestId();
+
+  try {
+    if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
+    fs.writeFileSync(path.join(uploadDir, storedFileName), fileContent, 'utf8');
+  } catch (e) {}
+
+  await query.run(
+    `INSERT OR REPLACE INTO tests 
+     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, window_start, window_end, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+    [
+      testId,
+      testCode,
+      title,
+      (descriptionOverride && descriptionOverride.trim()) || 'Uploaded CBT Paper',
+      storedFileName,
+      durationMinutes,
+      parsed.totalQuestions,
+      JSON.stringify(parsed.subjects),
+      hideResults,
+      windowStart,
+      windowEnd
+    ]
+  );
+
+  if (firebaseStore.isAvailable()) {
+    await firebaseStore.saveTest({
+      id: testId,
+      test_code: testCode,
+      title,
+      description: (descriptionOverride && descriptionOverride.trim()) || 'Uploaded CBT Paper',
+      file_name: storedFileName,
+      duration_minutes: durationMinutes,
+      total_questions: parsed.totalQuestions,
+      subjects: parsed.subjects,
+      hide_results_student: hideResults,
+      window_start: windowStart,
+      window_end: windowEnd,
+      is_active: 1,
+      created_at: new Date().toISOString(),
+      html_content: fileContent
+    });
+  }
+
+  return {
+    id: testId,
+    testCode,
+    title,
+    durationMinutes,
+    totalQuestions: parsed.totalQuestions,
+    subjects: parsed.subjects,
+    hideResultsStudent: hideResults === 1,
+    windowStart,
+    windowEnd
+  };
+}
 
 /**
  * GET /api/admin/stats
@@ -218,106 +362,157 @@ router.post('/sessions/:id/terminate', async (req, res) => {
 
 /**
  * POST /api/admin/upload
- * Admin uploads CBT HTML files with optional Window Scheduling (Feature 3)
+ * Admin uploads CBT HTML files (supports multipart or compressed/raw JSON payloads)
  */
-router.post('/upload', upload.single('testFile'), async (req, res) => {
+router.post('/upload', singleUploadMiddleware, async (req, res) => {
   try {
-    if (!req.file) {
+    let fileContent = '';
+    let originalName = 'uploaded_test.html';
+
+    if (req.file) {
+      originalName = req.file.originalname || originalName;
+      fileContent = req.file.buffer.toString('utf8');
+    } else if (req.body && (req.body.htmlContent || req.body.gzipBase64)) {
+      originalName = req.body.fileName || originalName;
+      if (req.body.gzipBase64) {
+        const gzBuf = Buffer.from(req.body.gzipBase64, 'base64');
+        fileContent = zlib.gunzipSync(gzBuf).toString('utf8');
+      } else {
+        fileContent = req.body.htmlContent;
+      }
+    } else {
       return res.status(400).json({ error: 'Please choose an HTML test file to upload.' });
     }
 
-    const filePath = req.file.path;
-    const fileContent = fs.readFileSync(filePath, 'utf8');
+    const test = await publishParsedTest({
+      fileContent,
+      originalName,
+      titleOverride: req.body.title,
+      durationOverride: req.body.durationMinutes,
+      descriptionOverride: req.body.description,
+      testCodeOverride: req.body.testCode,
+      hideResultsStudent: req.body.hideResultsStudent,
+      windowStartRaw: req.body.windowStart,
+      windowEndRaw: req.body.windowEnd
+    });
 
-    // Parse the CBT HTML
-    const parsed = parseCbtHtml(fileContent, req.file.originalname);
+    return res.status(201).json({
+      message: 'Test uploaded and published successfully!',
+      test
+    });
+  } catch (error) {
+    console.error('Upload test error:', error);
+    return res.status(error.statusCode || 500).json({
+      error: error.message || 'Failed to upload and parse test file'
+    });
+  }
+});
 
-    const title = req.body.title?.trim() || parsed.title;
-    const durationMinutes = parseInt(req.body.durationMinutes, 10) || parsed.durationMinutes;
-    const hideResults = req.body.hideResultsStudent === '1' || req.body.hideResultsStudent === true ? 1 : 0;
-
-    function normalizeWindowDate(val) {
-      if (!val) return null;
-      val = String(val).trim();
-      if (!val) return null;
-      if (val.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(val)) return val;
-      const istDate = new Date(val.replace(' ', 'T') + '+05:30');
-      if (!isNaN(istDate.getTime())) return istDate.toISOString();
-      const d = new Date(val);
-      return !isNaN(d.getTime()) ? d.toISOString() : val;
+/**
+ * POST /api/admin/upload/chunk
+ * Stores an individual upload chunk (< 2MB) for large CBT files on serverless platforms
+ */
+router.post('/upload/chunk', async (req, res) => {
+  try {
+    const { uploadId, chunkIndex, totalChunks, data } = req.body || {};
+    if (!uploadId || chunkIndex === undefined || !totalChunks || typeof data !== 'string') {
+      return res.status(400).json({ error: 'Invalid upload chunk payload' });
     }
 
-    const windowStart = normalizeWindowDate(req.body.windowStart);
-    const windowEnd = normalizeWindowDate(req.body.windowEnd);
-
-    // Generate unique test code
-    let testCode = req.body.testCode?.trim();
-    if (!testCode) {
-      testCode = 'CBT_' + Math.random().toString(36).substring(2, 8).toUpperCase();
-    }
-
-    const result = await query.run(
-      `INSERT INTO tests 
-       (test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, window_start, window_end)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        testCode,
-        title,
-        req.body.description?.trim() || 'Uploaded CBT Paper',
-        req.file.filename,
-        durationMinutes,
-        parsed.totalQuestions,
-        JSON.stringify(parsed.subjects),
-        hideResults,
-        windowStart,
-        windowEnd
-      ]
-    );
-
-    const testId = result.lastID;
-
-    // Persist test metadata AND full HTML content to Firebase Realtime Database
     if (firebaseStore.isAvailable()) {
-      try {
-        await firebaseStore.saveTest({
-          id: testId,
-          test_code: testCode,
-          title,
-          description: req.body.description?.trim() || 'Uploaded CBT Paper',
-          file_name: req.file.filename,
-          duration_minutes: durationMinutes,
-          total_questions: parsed.totalQuestions,
-          subjects: parsed.subjects,
-          hide_results_student: hideResults,
-          window_start: windowStart,
-          window_end: windowEnd,
-          is_active: 1,
-          created_at: new Date().toISOString(),
-          html_content: fileContent
-        });
-        console.log(`[Firebase] Successfully backed up test ${testCode} with Window Schedule to Cloud RTDB`);
-      } catch (fbErr) {
-        console.error('[Firebase] Failed to backup test to cloud:', fbErr.message);
+      await firebaseStore.saveUploadChunk(uploadId, chunkIndex, data);
+    } else {
+      if (!localChunkStore.has(uploadId)) localChunkStore.set(uploadId, {});
+      localChunkStore.get(uploadId)[chunkIndex] = data;
+    }
+
+    return res.json({ ok: true, chunkIndex, totalChunks });
+  } catch (error) {
+    console.error('Upload chunk error:', error);
+    return res.status(500).json({ error: 'Failed to store upload chunk: ' + error.message });
+  }
+});
+
+/**
+ * POST /api/admin/upload/finalize
+ * Reassembles chunks (supports gzipped base64 or UTF-8 text) and publishes the CBT test
+ */
+router.post('/upload/finalize', async (req, res) => {
+  const {
+    uploadId,
+    totalChunks,
+    isGzipBase64 = false,
+    fileName = 'uploaded_test.html',
+    title,
+    durationMinutes,
+    description,
+    testCode,
+    hideResultsStudent,
+    windowStart,
+    windowEnd
+  } = req.body || {};
+
+  try {
+    if (!uploadId || !totalChunks) {
+      return res.status(400).json({ error: 'Missing upload session parameters' });
+    }
+
+    let chunkMap = null;
+    if (firebaseStore.isAvailable()) {
+      chunkMap = await firebaseStore.getUploadChunks(uploadId);
+    } else {
+      chunkMap = localChunkStore.get(uploadId);
+    }
+
+    if (!chunkMap) {
+      return res.status(400).json({ error: 'Uploaded file chunks expired or missing. Please try again.' });
+    }
+
+    const parts = [];
+    for (let i = 0; i < Number(totalChunks); i++) {
+      const part = Array.isArray(chunkMap) ? chunkMap[i] : chunkMap[String(i)];
+      if (typeof part !== 'string') {
+        return res.status(400).json({ error: `Missing upload chunk ${i + 1} of ${totalChunks}. Please retry.` });
       }
+      parts.push(part);
+    }
+
+    const joined = parts.join('');
+    const fileContent = isGzipBase64
+      ? zlib.gunzipSync(Buffer.from(joined, 'base64')).toString('utf8')
+      : joined;
+
+    const test = await publishParsedTest({
+      fileContent,
+      originalName: fileName,
+      titleOverride: title,
+      durationOverride: durationMinutes,
+      descriptionOverride: description,
+      testCodeOverride: testCode,
+      hideResultsStudent,
+      windowStartRaw: windowStart,
+      windowEndRaw: windowEnd
+    });
+
+    if (firebaseStore.isAvailable()) {
+      firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
+    } else {
+      localChunkStore.delete(uploadId);
     }
 
     return res.status(201).json({
       message: 'Test uploaded and published successfully!',
-      test: {
-        id: testId,
-        testCode,
-        title,
-        durationMinutes,
-        totalQuestions: parsed.totalQuestions,
-        subjects: parsed.subjects,
-        hideResultsStudent: hideResults === 1,
-        windowStart,
-        windowEnd
-      }
+      test
     });
   } catch (error) {
-    console.error('Upload test error:', error);
-    return res.status(500).json({ error: 'Failed to upload and parse test file' });
+    console.error('Finalize chunked upload error:', error);
+    if (uploadId) {
+      if (firebaseStore.isAvailable()) firebaseStore.deleteUploadChunks(uploadId).catch(() => {});
+      else localChunkStore.delete(uploadId);
+    }
+    return res.status(error.statusCode || 500).json({
+      error: error.message || 'Failed to finalize uploaded test file'
+    });
   }
 });
 
@@ -513,25 +708,32 @@ router.patch('/tests/:id', async (req, res) => {
 router.delete('/tests/:id', async (req, res) => {
   try {
     const testId = req.params.id;
-    const test = await query.get('SELECT * FROM tests WHERE id = ?', [testId]);
+    let test = await query.get('SELECT * FROM tests WHERE id = ?', [testId]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(testId);
+    }
 
     if (!test) {
       return res.status(404).json({ error: 'Test not found' });
     }
 
     try {
-      const filePath = path.join(uploadDir, test.file_name);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
+      if (test.file_name) {
+        const filePath = path.join(uploadDir, test.file_name);
+        if (fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
       }
     } catch (e) {}
 
-    await query.run('DELETE FROM submissions WHERE test_id = ?', [testId]);
-    await query.run('DELETE FROM tests WHERE id = ?', [testId]);
+    await query.run('DELETE FROM submissions WHERE test_id = ?', [testId]).catch(() => {});
+    await query.run('DELETE FROM tests WHERE id = ?', [testId]).catch(() => {});
 
-    if (test.test_code) {
-      await query.run('INSERT OR IGNORE INTO deleted_tests (test_code) VALUES (?)', [test.test_code]).catch(() => {});
-      firebaseStore.deleteTest(testId, test.test_code).catch(() => {});
+    if (test.test_code || test.id) {
+      if (test.test_code) {
+        await query.run('INSERT OR IGNORE INTO deleted_tests (test_code) VALUES (?)', [test.test_code]).catch(() => {});
+      }
+      await firebaseStore.deleteTest(test.id || testId, test.test_code).catch(() => {});
     }
 
     return res.json({ message: 'Test and associated submissions deleted successfully' });

@@ -251,7 +251,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
           'x-screen-size': window.innerWidth + 'x' + window.innerHeight
         }
       });
-      const data = await res.json();
+      const rawPingText = await res.text();
+      let data = {};
+      try { data = rawPingText ? JSON.parse(rawPingText) : {}; } catch (e) {}
       if (!res.ok || data.error === 'SESSION_TERMINATED') {
         clearInterval(heartbeatTimer);
         showOverlay(
@@ -355,8 +357,8 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
     let answersData = {};
     let timeTakenSec = 0;
 
-    // First try reading the computed score from DOM
-    const scoreEl = document.getElementById('res-total-score');
+    // First try reading the computed score from DOM (#res-total-score or #res-score)
+    const scoreEl = document.getElementById('res-total-score') || document.getElementById('res-score');
     const correctEl = document.getElementById('res-correct');
     const incorrectEl = document.getElementById('res-incorrect');
     const unattemptedEl = document.getElementById('res-unattempted');
@@ -369,20 +371,23 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
     }
 
     try {
-      if (typeof window.state !== 'undefined' && window.state.answers) {
-        answersData = window.state.answers;
-        timeTakenSec = (window.TOTAL_DURATION_SEC || 10800) - (window.state.remainingSec || 0);
+      const runtimeState = typeof state !== 'undefined' ? state : window.state;
+      const runtimeQuestions = typeof QUESTIONS !== 'undefined' ? QUESTIONS : window.QUESTIONS;
+      const runtimeDurSec = typeof TOTAL_DURATION_SEC !== 'undefined' ? TOTAL_DURATION_SEC : (window.TOTAL_DURATION_SEC || 10800);
+      if (runtimeState && runtimeState.answers) {
+        answersData = runtimeState.answers;
+        timeTakenSec = runtimeDurSec - (runtimeState.remainingSec || 0);
 
-        if (!scoreEl && typeof window.QUESTIONS !== 'undefined') {
+        if (!scoreEl && Array.isArray(runtimeQuestions)) {
           totalScore = 0;
           correctCount = 0;
           incorrectCount = 0;
           unattemptedCount = 0;
-          window.QUESTIONS.forEach(q => {
+          runtimeQuestions.forEach(q => {
             const userAns = answersData[q.num];
             if (userAns && userAns.response !== null && userAns.response !== undefined && userAns.response !== '') {
-              const respStr = String(userAns.response).trim();
-              const ansStr = String(q.answer).trim();
+              const respStr = String(userAns.response).trim().toUpperCase();
+              const ansStr = String(q.answer).trim().toUpperCase();
               if (respStr === ansStr) {
                 correctCount++;
                 totalScore += 4;
@@ -600,8 +605,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null) 
 
       setTimeout(() => {
         try {
-          if (typeof window.state !== 'undefined') {
-            window.state.answers = typeof PAST_ANSWERS === 'string' ? JSON.parse(PAST_ANSWERS) : PAST_ANSWERS;
+          const runtimeState = typeof state !== 'undefined' ? state : window.state;
+          if (runtimeState) {
+            runtimeState.answers = typeof PAST_ANSWERS === 'string' ? JSON.parse(PAST_ANSWERS) : PAST_ANSWERS;
             if (typeof window.showScreen === 'function') window.showScreen('results');
             if (typeof window.renderResults === 'function') window.renderResults();
           }

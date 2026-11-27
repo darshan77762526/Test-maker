@@ -6,10 +6,28 @@
  * - Client Heartbeat Poller for Real-time Device Lockouts
  */
 window.App = {
-  token: localStorage.getItem('cbt_token') || null,
-  user: JSON.parse(localStorage.getItem('cbt_user') || 'null'),
+  token: (localStorage.getItem('cbt_token') || '').replace(/[\r\n]/g, '').trim() || null,
+  user: (() => {
+    try { return JSON.parse(localStorage.getItem('cbt_user') || 'null'); } catch (e) { return null; }
+  })(),
   currentRoute: '',
   heartbeatTimer: null,
+
+  async safeJson(res) {
+    const rawText = await res.text();
+    if (!rawText || !rawText.trim()) {
+      return res.ok ? {} : { error: `Empty server response (HTTP ${res.status})` };
+    }
+    try {
+      return JSON.parse(rawText);
+    } catch (e) {
+      if (res.status === 413 || /PAYLOAD_TOO_LARGE|Entity Too Large/i.test(rawText)) {
+        return { error: 'Payload exceeded single-request limit (HTTP 413).' };
+      }
+      const cleanMsg = rawText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      return { error: `Server returned non-JSON response (HTTP ${res.status}): ${cleanMsg.slice(0, 140) || 'Invalid response'}` };
+    }
+  },
 
   init() {
     this.bindEvents();
@@ -31,9 +49,10 @@ window.App = {
   },
 
   setAuth(token, user) {
-    this.token = token;
+    const cleanToken = String(token || '').replace(/[\r\n]/g, '').trim();
+    this.token = cleanToken;
     this.user = user;
-    localStorage.setItem('cbt_token', token);
+    localStorage.setItem('cbt_token', cleanToken);
     localStorage.setItem('cbt_user', JSON.stringify(user));
     this.updateNav();
     this.startHeartbeat();
@@ -51,7 +70,7 @@ window.App = {
     if (res.status === 401) {
       try {
         const cloned = res.clone();
-        const data = await cloned.json();
+        const data = await this.safeJson(cloned);
         if (data.error === 'SESSION_TERMINATED') {
           this.showSessionTerminated(data.message, data.reason);
         }
@@ -73,7 +92,7 @@ window.App = {
             'x-screen-size': window.innerWidth + 'x' + window.innerHeight
           }
         });
-        const data = await res.json();
+        const data = await this.safeJson(res);
         if (!res.ok || data.error === 'SESSION_TERMINATED') {
           clearInterval(this.heartbeatTimer);
           this.showSessionTerminated(

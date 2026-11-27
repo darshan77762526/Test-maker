@@ -5,7 +5,10 @@ const bcrypt = require('bcryptjs');
 const firebaseStore = require('./firebase');
 
 const isVercel = !!process.env.VERCEL;
-const dataDir = process.env.DATA_DIR || (isVercel ? '/tmp/data' : path.join(__dirname, '..', 'data'));
+const envDataDir = process.env.DATA_DIR;
+const dataDir = isVercel
+  ? (envDataDir && envDataDir.startsWith('/tmp') ? envDataDir : '/tmp/data')
+  : (envDataDir || path.join(__dirname, '..', 'data'));
 if (!fs.existsSync(dataDir)) {
   try { fs.mkdirSync(dataDir, { recursive: true }); } catch (e) {}
 }
@@ -168,7 +171,10 @@ async function initDatabase() {
 
   const sampleFileName = 'sample_jee_main_2026.html';
   const bundledSample = path.join(__dirname, 'uploads', sampleFileName);
-  const targetUploadDir = process.env.UPLOAD_DIR || (process.env.VERCEL ? '/tmp/uploads' : path.join(__dirname, 'uploads'));
+  const envUploadDir = process.env.UPLOAD_DIR;
+  const targetUploadDir = isVercel
+    ? (envUploadDir && envUploadDir.startsWith('/tmp') ? envUploadDir : '/tmp/uploads')
+    : (envUploadDir || path.join(__dirname, 'uploads'));
 
   if (!fs.existsSync(targetUploadDir)) {
     try { fs.mkdirSync(targetUploadDir, { recursive: true }); } catch (e) {}

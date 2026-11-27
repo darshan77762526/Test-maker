@@ -11,7 +11,7 @@ const PORT = process.env.PORT || 4000;
 app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'x-screen-size']
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-screen-size', 'x-timezone-offset']
 }));
 
 // Body parsers with generous limits for question payloads
@@ -43,6 +43,25 @@ app.get('*', (req, res) => {
     return res.status(404).json({ error: 'Endpoint not found' });
   }
   res.sendFile(path.join(clientPath, 'index.html'));
+});
+
+// Global error handler: ensures API routes always return valid JSON instead of HTML error pages
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  let status = err.statusCode || err.status || 500;
+  let message = err.message || 'Internal server error';
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    status = 413;
+    message = 'Uploaded file exceeds the 50MB size limit.';
+  } else if (err.type === 'entity.too.large') {
+    status = 413;
+    message = 'Request payload is too large.';
+  }
+  console.error(`[Server Error] ${req.method} ${req.originalUrl}:`, message);
+  if (req.path.startsWith('/api/') || (req.originalUrl && req.originalUrl.startsWith('/api/'))) {
+    return res.status(status).json({ error: message });
+  }
+  return res.status(status).send(`<h3>Error ${status}: ${message}</h3>`);
 });
 
 // Export app for serverless platforms (Vercel)

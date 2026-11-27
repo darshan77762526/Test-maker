@@ -1,5 +1,6 @@
 const admin = require('firebase-admin');
 const { getDatabase } = require('firebase-admin/database');
+const zlib = require('zlib');
 
 const defaultServiceAccount = {
   "type": "service_account",
@@ -46,6 +47,15 @@ function initFirebase() {
 // Helper to escape keys for Realtime Database (no '.', '$', '#', '[', ']')
 function safeKey(str) {
   return String(str || '').toLowerCase().replace(/[\.#\$\[\]\/]/g, '_');
+}
+
+// Helper to split large strings into Firebase RTDB-safe chunks (< 1.5MB each)
+function splitChunks(str, size = 1500000) {
+  const chunks = [];
+  for (let i = 0; i < str.length; i += size) {
+    chunks.push(str.slice(i, i + size));
+  }
+  return chunks;
 }
 
 const firebaseStore = {
@@ -203,13 +213,84 @@ const firebaseStore = {
     }
   },
 
-  // Tests (Cloud Test Catalog & Window Scheduling)
+  // Tests (Cloud Test Catalog Metadata + Compressed HTML Storage)
+  async saveTestHtml(testKey, htmlContent) {
+    const rtdb = initFirebase();
+    if (!rtdb || !testKey || !htmlContent) return;
+    const gzB64 = zlib.gzipSync(Buffer.from(htmlContent, 'utf8')).toString('base64');
+    const chunks = splitChunks(gzB64, 1500000);
+    await rtdb.ref(`cbt/test_html/${testKey}`).set({
+      format: 'gz_chunks_v1',
+      chunks,
+      updatedAt: new Date().toISOString()
+    });
+  },
+
+  async getTestHtml(idOrCode) {
+    const rtdb = initFirebase();
+    if (!rtdb || !idOrCode) return null;
+    try {
+      const tryKeys = [String(idOrCode), safeKey(idOrCode)];
+      const testMeta = await this.getTest(idOrCode);
+      if (testMeta && testMeta.id && !tryKeys.includes(String(testMeta.id))) {
+        tryKeys.unshift(String(testMeta.id));
+      }
+
+      for (const k of tryKeys) {
+        const snap = await rtdb.ref(`cbt/test_html/${k}`).once('value');
+        if (snap.exists()) {
+          const val = snap.val();
+          if (val && val.format === 'gz_chunks_v1' && Array.isArray(val.chunks)) {
+            const b64 = val.chunks.join('');
+            return zlib.gunzipSync(Buffer.from(b64, 'base64')).toString('utf8');
+          }
+          if (val && val.html_content) return val.html_content;
+        }
+      }
+
+      // Legacy fallback: check inline html_content on cbt/tests node
+      if (testMeta && testMeta.id) {
+        const legacySnap = await rtdb.ref(`cbt/tests/${testMeta.id}/html_content`).once('value');
+        if (legacySnap.exists()) return legacySnap.val();
+      }
+      return null;
+    } catch (e) {
+      console.error('[Firebase] getTestHtml error:', e.message);
+      return null;
+    }
+  },
+
+  async saveUploadChunk(uploadId, index, data) {
+    const rtdb = initFirebase();
+    if (!rtdb) return false;
+    await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}/${index}`).set(data);
+    return true;
+  },
+
+  async getUploadChunks(uploadId) {
+    const rtdb = initFirebase();
+    if (!rtdb) return null;
+    const snap = await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}`).once('value');
+    return snap.val();
+  },
+
+  async deleteUploadChunks(uploadId) {
+    const rtdb = initFirebase();
+    if (!rtdb) return;
+    await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}`).remove().catch(() => {});
+  },
+
   async saveTest(test) {
     const rtdb = initFirebase();
     if (!rtdb) return;
     const key = String(test.id || safeKey(test.test_code));
+    const { html_content, ...metadata } = test;
+    if (html_content) {
+      await this.saveTestHtml(key, html_content);
+    }
     await rtdb.ref(`cbt/tests/${key}`).set({
-      ...test,
+      ...metadata,
+      has_html: !!html_content || !!metadata.has_html,
       updatedAt: new Date().toISOString()
     });
   },
@@ -221,7 +302,10 @@ const firebaseStore = {
       const snap = await rtdb.ref('cbt/tests').once('value');
       const val = snap.val();
       if (!val) return [];
-      return Object.values(val);
+      return Object.values(val).map(t => {
+        const { html_content, ...meta } = t;
+        return meta;
+      });
     } catch (e) {
       return [];
     }
@@ -232,10 +316,16 @@ const firebaseStore = {
     if (!rtdb || !idOrCode) return null;
     try {
       const snap = await rtdb.ref(`cbt/tests/${idOrCode}`).once('value');
-      if (snap.exists()) return snap.val();
+      if (snap.exists()) {
+        const { html_content, ...meta } = snap.val();
+        return meta;
+      }
       const codeKey = safeKey(idOrCode);
       const snap2 = await rtdb.ref(`cbt/tests/${codeKey}`).once('value');
-      if (snap2.exists()) return snap2.val();
+      if (snap2.exists()) {
+        const { html_content, ...meta } = snap2.val();
+        return meta;
+      }
       const all = await this.getTests();
       return all.find(t => String(t.id) === String(idOrCode) || String(t.test_code).toLowerCase() === String(idOrCode).toLowerCase()) || null;
     } catch (e) {
@@ -248,8 +338,10 @@ const firebaseStore = {
     if (!rtdb) return;
     try {
       await rtdb.ref(`cbt/tests/${testId}`).remove();
+      await rtdb.ref(`cbt/test_html/${testId}`).remove();
       if (testCode) {
         await rtdb.ref(`cbt/tests/${safeKey(testCode)}`).remove();
+        await rtdb.ref(`cbt/test_html/${safeKey(testCode)}`).remove();
         await rtdb.ref(`cbt/deleted_tests/${safeKey(testCode)}`).set({
           deletedAt: new Date().toISOString()
         });

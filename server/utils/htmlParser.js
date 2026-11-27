@@ -29,15 +29,17 @@ function parseCbtHtml(htmlContent, originalFilename = '') {
       .trim();
   }
 
-  // 2. Extract Duration
-  const durationSecMatch = htmlContent.match(/(?:TOTAL_DURATION_SEC|durationSec|totalSec)\s*=\s*(\d+)/i);
-  if (durationSecMatch && durationSecMatch[1]) {
-    const sec = parseInt(durationSecMatch[1], 10);
-    if (!isNaN(sec) && sec > 0) {
-      durationMinutes = Math.round(sec / 60);
+  // 2. Extract Duration (supports both integer seconds e.g. 10800 and expressions like 180 * 60)
+  const durationExprMatch = htmlContent.match(/(?:TOTAL_DURATION_SEC|durationSec|totalSec)\s*=\s*(\d+)\s*(?:\*\s*(\d+))?/i);
+  if (durationExprMatch && durationExprMatch[1]) {
+    const base = parseInt(durationExprMatch[1], 10);
+    const mult = durationExprMatch[2] ? parseInt(durationExprMatch[2], 10) : 1;
+    const totalSec = base * mult;
+    if (!isNaN(totalSec) && totalSec > 0) {
+      durationMinutes = Math.max(1, Math.round(totalSec / 60));
     }
   } else {
-    const durationMinMatch = htmlContent.match(/(\d+)\s*(?:Minutes|mins|min)/i);
+    const durationMinMatch = htmlContent.match(/(\d+)\s*(?:Minutes|mins|min)\b/i);
     if (durationMinMatch && durationMinMatch[1]) {
       durationMinutes = parseInt(durationMinMatch[1], 10);
     }
@@ -57,26 +59,51 @@ function parseCbtHtml(htmlContent, originalFilename = '') {
     }
   }
 
-  // 4. Extract Questions count & details
-  // Look for QUESTIONS array
-  const questionsRegex = /(?:const|var|let)\s+(?:QUESTIONS|questions|Questions)\s*=\s*(\[[\s\S]*?\])\s*;/;
-  const qMatch = htmlContent.match(questionsRegex);
+  // 4. Extract Questions count & details without truncating on "];" inside quoted strings
+  const questionsStart = htmlContent.search(/(?:const|var|let)\s+(?:QUESTIONS|questions|Questions)\s*=\s*\[/);
+  let questionsSlice = '';
+  if (questionsStart !== -1) {
+    const openIdx = htmlContent.indexOf('[', questionsStart);
+    let depth = 0;
+    let inStr = null;
+    let escaped = false;
+    for (let i = openIdx; i < htmlContent.length; i++) {
+      const ch = htmlContent[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (inStr) {
+        if (ch === '\\') escaped = true;
+        else if (ch === inStr) inStr = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') {
+        inStr = ch;
+      } else if (ch === '[') {
+        depth++;
+      } else if (ch === ']') {
+        depth--;
+        if (depth === 0) {
+          questionsSlice = htmlContent.slice(openIdx, i + 1);
+          break;
+        }
+      }
+    }
+  }
 
-  if (qMatch && qMatch[1]) {
+  if (questionsSlice) {
     try {
-      // Fast count of question objects by "qid" or "num"
-      const qidMatches = qMatch[1].match(/"qid"\s*:/g) || qMatch[1].match(/qid\s*:/g);
+      const qidMatches = questionsSlice.match(/"qid"\s*:/g) || questionsSlice.match(/\bqid\s*:/g) || questionsSlice.match(/"num"\s*:\s*\d+/g);
       if (qidMatches && qidMatches.length > 0) {
         totalQuestions = qidMatches.length;
         hasQuestionsArray = true;
       }
 
-      // If subjects not found earlier, discover from subject fields
       if (subjects.length === 0) {
-        const subMatches = [...qMatch[1].matchAll(/"subject"\s*:\s*"([^"]+)"/g)];
+        const subMatches = [...questionsSlice.matchAll(/"subject"\s*:\s*"([^"]+)"/g)];
         if (subMatches.length > 0) {
-          const subSet = new Set(subMatches.map(m => m[1].trim()));
-          subjects = Array.from(subSet);
+          subjects = Array.from(new Set(subMatches.map(m => m[1].trim())));
         }
       }
     } catch (err) {

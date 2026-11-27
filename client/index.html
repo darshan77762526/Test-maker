@@ -366,14 +366,14 @@
             <p class="text-xs text-slate-500 mt-0.5">Upload any Gemini-generated CBT file or custom JEE/mock HTML. The platform automatically parses questions, subjects, and integrates the single-session engine.</p>
           </div>
 
-          <form id="form-upload-test" class="space-y-4">
+          <form id="form-upload-test" novalidate class="space-y-4">
             <div>
-              <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Select CBT HTML File (.html)</label>
+              <label class="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">Select CBT HTML File (.html / .htm)</label>
               <div id="drop-zone" class="border-2 border-dashed border-slate-300 hover:border-sky-500 rounded-xl p-8 text-center cursor-pointer transition bg-slate-50">
                 <i class="fa-solid fa-file-code text-4xl text-slate-400 mb-2"></i>
                 <div class="text-sm font-semibold text-slate-700" id="file-name-display">Click or drag & drop CBT HTML here</div>
                 <p class="text-xs text-slate-400 mt-1">Supports full JEE Mains mock papers & minor tests up to 50MB</p>
-                <input type="file" id="upload-file" accept=".html" class="hidden" required />
+                <input type="file" id="upload-file" accept=".html,.htm,text/html" class="hidden" />
               </div>
             </div>
 
@@ -418,6 +418,16 @@
                 </label>
               </div>
               <p class="text-[11px] text-slate-500">When set to "Admin Only", candidates only receive an exam completion confirmation; results remain confidential in Admin console.</p>
+            </div>
+
+            <div id="upload-progress-box" class="hidden bg-sky-50 border border-sky-200 rounded-lg p-3 space-y-1.5">
+              <div class="flex items-center justify-between text-xs font-bold text-sky-900">
+                <span id="upload-progress-label">Preparing upload...</span>
+                <span id="upload-progress-pct">0%</span>
+              </div>
+              <div class="w-full h-2 bg-sky-100 rounded-full overflow-hidden">
+                <div id="upload-progress-bar" class="h-full bg-sky-600 transition-all duration-200" style="width: 0%"></div>
+              </div>
             </div>
 
             <button type="submit" id="btn-submit-upload" class="w-full py-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow transition flex items-center justify-center gap-2">

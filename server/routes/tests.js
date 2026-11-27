@@ -7,7 +7,11 @@ const { authenticate } = require('../middleware/auth');
 const { createBridgeScript } = require('../utils/testBridge');
 const firebaseStore = require('../firebase');
 
-const uploadDir = process.env.UPLOAD_DIR || (process.env.VERCEL ? '/tmp/uploads' : path.join(__dirname, '..', 'uploads'));
+const isVercel = !!process.env.VERCEL;
+const envUploadDir = process.env.UPLOAD_DIR;
+const uploadDir = isVercel
+  ? (envUploadDir && envUploadDir.startsWith('/tmp') ? envUploadDir : '/tmp/uploads')
+  : (envUploadDir || path.join(__dirname, '..', 'uploads'));
 if (!fs.existsSync(uploadDir)) {
   try { fs.mkdirSync(uploadDir, { recursive: true }); } catch (e) {}
 }
@@ -282,30 +286,31 @@ router.get('/:id/run', authenticate, async (req, res) => {
 
     const fileName = test.file_name || `test_${test.id}.html`;
     const filePath = path.join(uploadDir, fileName);
+    let html = '';
 
-    if (!fs.existsSync(filePath)) {
-      if (test.html_content) {
-        try { fs.writeFileSync(filePath, test.html_content, 'utf8'); } catch (e) {}
-      } else if (firebaseStore.isAvailable()) {
-        const cloudTest = await firebaseStore.getTest(test.id || test.test_code);
-        if (cloudTest && cloudTest.html_content) {
-          try { fs.writeFileSync(filePath, cloudTest.html_content, 'utf8'); } catch (e) {}
-        }
+    if (fs.existsSync(filePath)) {
+      html = fs.readFileSync(filePath, 'utf8');
+    } else if (test.html_content) {
+      html = test.html_content;
+      try { fs.writeFileSync(filePath, html, 'utf8'); } catch (e) {}
+    } else if (firebaseStore.isAvailable()) {
+      const cloudHtml = await firebaseStore.getTestHtml(test.id || test.test_code);
+      if (cloudHtml) {
+        html = cloudHtml;
+        try { fs.writeFileSync(filePath, html, 'utf8'); } catch (e) {}
       }
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!html) {
       const bundled = path.join(__dirname, '..', 'uploads', 'sample_jee_main_2026.html');
       if (fs.existsSync(bundled)) {
-        try { fs.copyFileSync(bundled, filePath); } catch (e) {}
+        html = fs.readFileSync(bundled, 'utf8');
       }
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!html) {
       return res.status(404).send('<h3>Test file not found on server storage.</h3>');
     }
-
-    let html = fs.readFileSync(filePath, 'utf8');
 
     // Retrieve past submission for candidate (Rewatch Mode) unless retake requested
     let pastSubmission = null;

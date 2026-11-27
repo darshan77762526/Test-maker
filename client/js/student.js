@@ -55,7 +55,7 @@ window.StudentModule = {
   async checkBroadcast() {
     try {
       const res = await App.apiFetch('/api/tests/broadcast');
-      const data = await res.json();
+      const data = await App.safeJson(res);
       const banner = document.getElementById('student-broadcast-alert');
       const msgEl = document.getElementById('student-broadcast-msg');
       if (banner && data.broadcast && data.broadcast.active && data.broadcast.message) {
@@ -86,7 +86,7 @@ window.StudentModule = {
 
     try {
       const res = await App.apiFetch('/api/tests');
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (!res.ok) {
         if (data.error === 'SESSION_TERMINATED') {
           App.showSessionTerminated(data.message, data.reason);
@@ -256,7 +256,7 @@ window.StudentModule = {
 
     try {
       const res = await App.apiFetch('/api/tests/my-attempts');
-      const data = await res.json();
+      const data = await App.safeJson(res);
       if (!res.ok) {
         if (data.error === 'SESSION_TERMINATED') {
           App.showSessionTerminated(data.message, data.reason);

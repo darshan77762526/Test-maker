@@ -44,7 +44,7 @@ window.AuthModule = {
             body: JSON.stringify({ email, password, screenSize })
           });
 
-          const data = await res.json();
+          const data = await App.safeJson(res);
           if (!res.ok) {
             throw new Error(data.error || data.message || 'Login failed');
           }
@@ -88,7 +88,7 @@ window.AuthModule = {
             body: JSON.stringify({ name, email, password })
           });
 
-          const data = await res.json();
+          const data = await App.safeJson(res);
           if (!res.ok) {
             throw new Error(data.error || data.message || 'Registration failed');
           }
