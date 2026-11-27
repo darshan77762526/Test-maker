@@ -153,6 +153,9 @@ window.App = {
     if (reason === 'new_login_on_different_device') {
       if (titleEl) titleEl.innerText = 'Multiple Device Login Detected';
       if (msgEl) msgEl.innerText = 'Your candidate account was logged in from another device. For examination security, only one device session can be active at a time.';
+    } else if (reason === 'account_disabled_by_admin') {
+      if (titleEl) titleEl.innerText = 'Account Disabled';
+      if (msgEl) msgEl.innerText = message || 'Your account has been disabled by the administrator.';
     } else {
       if (titleEl) titleEl.innerText = 'Session Terminated';
       if (msgEl) msgEl.innerText = message || 'Your examination session has been terminated by the Administrator.';

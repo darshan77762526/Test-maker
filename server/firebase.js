@@ -252,6 +252,35 @@ const firebaseStore = {
     }
   },
 
+  async terminateSessionsByEmail(email, reason = 'terminated_by_admin') {
+    const rtdb = initFirebase();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!rtdb || !cleanEmail) return;
+    try {
+      const snap = await rtdb.ref('cbt/sessions').once('value');
+      const val = snap.val();
+      if (!val) return;
+      const updates = {};
+      const nowIso = new Date().toISOString();
+      Object.entries(val).forEach(([key, s]) => {
+        if (s && String(s.user_email || '').toLowerCase() === cleanEmail && s.is_active !== 0) {
+          updates[`cbt/sessions/${key}/is_active`] = 0;
+          updates[`cbt/sessions/${key}/terminated_reason`] = reason;
+          updates[`cbt/sessions/${key}/terminated_at`] = nowIso;
+          if (s.token) {
+            updates[`cbt/sessions_by_token/${safeKey(s.token)}/isActive`] = 0;
+            updates[`cbt/sessions_by_token/${safeKey(s.token)}/terminatedReason`] = reason;
+          }
+        }
+      });
+      if (Object.keys(updates).length > 0) {
+        await rtdb.ref().update(updates);
+      }
+    } catch (e) {
+      console.error('[Firebase] terminateSessionsByEmail error:', e.message);
+    }
+  },
+
   // Tests (Cloud Test Catalog Metadata + Compressed HTML Storage)
   async saveTestHtml(testKey, htmlContent) {
     const rtdb = initFirebase();

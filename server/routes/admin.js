@@ -1219,17 +1219,32 @@ router.patch('/students/:email/password', async (req, res) => {
   }
 });
 
+async function revokeUserSessions(cleanEmail, reason = 'terminated_by_admin') {
+  await query.run(
+    `UPDATE sessions SET is_active = 0, terminated_reason = ?
+     WHERE is_active = 1 AND user_id IN (SELECT id FROM users WHERE LOWER(email) = ?)`,
+    [reason, cleanEmail]
+  ).catch(() => {});
+  if (firebaseStore.isAvailable()) {
+    await firebaseStore.terminateSessionsByEmail(cleanEmail, reason);
+  }
+}
+
 router.patch('/students/:email/status', async (req, res) => {
   try {
     const cleanEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
     const disabled = !!req.body?.disabled;
+    await query.run('UPDATE users SET disabled = ? WHERE LOWER(email) = ?', [disabled ? 1 : 0, cleanEmail]).catch(() => {});
     if (firebaseStore.isAvailable()) {
       const fbUser = await firebaseStore.getUser(cleanEmail);
       if (fbUser) {
         await firebaseStore.saveUser({ ...fbUser, disabled });
       }
     }
-    return res.json({ message: `${cleanEmail} ${disabled ? 'disabled' : 're-enabled'}` });
+    if (disabled) {
+      await revokeUserSessions(cleanEmail, 'account_disabled_by_admin');
+    }
+    return res.json({ message: `${cleanEmail} ${disabled ? 'disabled and active sessions terminated' : 're-enabled'}` });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to update account status' });
   }
@@ -1238,7 +1253,8 @@ router.patch('/students/:email/status', async (req, res) => {
 router.delete('/students/:email', async (req, res) => {
   try {
     const cleanEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
-    await query.run('DELETE FROM users WHERE email = ?', [cleanEmail]).catch(() => {});
+    await revokeUserSessions(cleanEmail, 'account_deleted_by_admin');
+    await query.run('DELETE FROM users WHERE LOWER(email) = ?', [cleanEmail]).catch(() => {});
     if (firebaseStore.isAvailable()) {
       await firebaseStore.deleteUser(cleanEmail);
     }

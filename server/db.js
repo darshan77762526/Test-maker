@@ -67,6 +67,7 @@ async function initDatabase() {
       email TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL,
       role TEXT DEFAULT 'STUDENT',
+      disabled INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -143,6 +144,7 @@ async function initDatabase() {
   await query.exec(schema);
 
   // Safe table migrations for existing databases
+  await query.exec(`ALTER TABLE users ADD COLUMN disabled INTEGER DEFAULT 0`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN window_start DATETIME`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN window_end DATETIME`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN allow_retake INTEGER DEFAULT 1`).catch(() => {});

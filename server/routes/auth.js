@@ -192,7 +192,7 @@ router.post('/login', parseDevice, async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    if (fbUser && fbUser.disabled) {
+    if ((fbUser && fbUser.disabled) || user.disabled === 1) {
       return res.status(403).json({ error: 'Your account has been disabled by the administrator.' });
     }
 

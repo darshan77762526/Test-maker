@@ -8,10 +8,15 @@ const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('he
 
 function renderTerminationPage(reason = 'terminated_by_admin') {
   const isMultiple = reason === 'new_login_on_different_device';
-  const title = isMultiple ? 'Multiple Device Access Detected' : 'Active Session Revoked';
-  const message = isMultiple 
+  const isDisabled = reason === 'account_disabled_by_admin' || reason === 'account_deleted_by_admin';
+  const title = isMultiple
+    ? 'Multiple Device Access Detected'
+    : (isDisabled ? 'Candidate Account Disabled' : 'Active Session Revoked');
+  const message = isMultiple
     ? 'Your candidate account was logged in from another device. For examination security, only one device can access the platform at any given time.'
-    : 'Your examination session was forcefully terminated by the Administrator. Access to active tests and dashboard operations has been revoked.';
+    : (isDisabled
+      ? 'Your candidate account has been disabled by the Administrator. Active sessions and examination access have been suspended.'
+      : 'Your examination session was forcefully terminated by the Administrator. Access to active tests and dashboard operations has been revoked.');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -95,6 +100,17 @@ function isApiRequest(req) {
   return fullUrl.startsWith('/api/') || Boolean(req.xhr) || Boolean(req.headers['accept']?.includes('application/json'));
 }
 
+function sendTerminatedResponse(req, res, reason, message) {
+  if (!isApiRequest(req) && req.accepts('html')) {
+    return res.status(401).send(renderTerminationPage(reason));
+  }
+  return res.status(401).json({
+    error: 'SESSION_TERMINATED',
+    reason,
+    message
+  });
+}
+
 async function authenticate(req, res, next) {
   try {
     let token = null;
@@ -133,47 +149,53 @@ async function authenticate(req, res, next) {
       return res.status(401).json({ error: 'INVALID_TOKEN', message: 'Session token expired or invalid' });
     }
 
-    // 1. First Check Firebase Realtime Database for real-time termination status
+    // 1. First Check Firebase Realtime Database for real-time termination & disabled status
     let fbSession = null;
+    let fbUser = null;
     if (firebaseStore.isAvailable()) {
       try {
-        fbSession = await firebaseStore.getSessionByToken(token);
+        [fbSession, fbUser] = await Promise.all([
+          firebaseStore.getSessionByToken(token).catch(() => null),
+          decoded && decoded.email ? firebaseStore.getUser(decoded.email).catch(() => null) : Promise.resolve(null)
+        ]);
       } catch (e) {}
     }
 
-    if (fbSession && fbSession.is_active === 0) {
-      // Mark terminated in SQLite if present
-      query.run('UPDATE sessions SET is_active = 0, terminated_reason = ? WHERE token = ?', [fbSession.terminated_reason || 'terminated_by_admin', token]).catch(() => {});
+    if (fbUser && fbUser.disabled) {
+      query.run('UPDATE sessions SET is_active = 0, terminated_reason = ? WHERE token = ?', ['account_disabled_by_admin', token]).catch(() => {});
+      return sendTerminatedResponse(req, res, 'account_disabled_by_admin', 'Your account has been disabled by the administrator.');
+    }
 
-      if (!isApiRequest(req) && req.accepts('html')) {
-        return res.status(401).send(renderTerminationPage(fbSession.terminated_reason || 'terminated_by_admin'));
-      }
-      return res.status(401).json({
-        error: 'SESSION_TERMINATED',
-        reason: fbSession.terminated_reason || 'terminated_by_admin',
-        message: 'Your session has been terminated by the Administrator.'
-      });
+    if (fbSession && fbSession.is_active === 0) {
+      const reason = fbSession.terminated_reason || 'terminated_by_admin';
+      query.run('UPDATE sessions SET is_active = 0, terminated_reason = ? WHERE token = ?', [reason, token]).catch(() => {});
+      const msg = reason === 'account_disabled_by_admin'
+        ? 'Your account has been disabled by the administrator.'
+        : 'Your session has been terminated by the Administrator.';
+      return sendTerminatedResponse(req, res, reason, msg);
     }
 
     // 2. Verify session in local SQLite database
     let session = await query.get(
-      `SELECT s.*, u.name, u.email, u.role 
+      `SELECT s.*, u.name, u.email, u.role, u.disabled AS user_disabled
        FROM sessions s 
        JOIN users u ON u.id = s.user_id 
        WHERE s.token = ?`,
       [token]
     ).catch(() => null);
 
-    // If session is explicitly marked inactive in SQLite, block immediately
+    // If user is disabled or session is explicitly marked inactive in SQLite, block immediately
+    if (session && session.user_disabled === 1) {
+      query.run('UPDATE sessions SET is_active = 0, terminated_reason = ? WHERE token = ?', ['account_disabled_by_admin', token]).catch(() => {});
+      return sendTerminatedResponse(req, res, 'account_disabled_by_admin', 'Your account has been disabled by the administrator.');
+    }
+
     if (session && session.is_active !== 1) {
-      if (!isApiRequest(req) && req.accepts('html')) {
-        return res.status(401).send(renderTerminationPage(session.terminated_reason || 'terminated_by_admin'));
-      }
-      return res.status(401).json({
-        error: 'SESSION_TERMINATED',
-        reason: session.terminated_reason || 'terminated_by_admin',
-        message: 'Your session has been terminated by the Administrator.'
-      });
+      const reason = session.terminated_reason || 'terminated_by_admin';
+      const msg = reason === 'account_disabled_by_admin'
+        ? 'Your account has been disabled by the administrator.'
+        : 'Your session has been terminated by the Administrator.';
+      return sendTerminatedResponse(req, res, reason, msg);
     }
 
     // 3. Serverless Cold-Start Session Recovery (ONLY IF NOT TERMINATED)
