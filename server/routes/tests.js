@@ -2,9 +2,11 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
+const jwt = require('jsonwebtoken');
 const { query } = require('../db');
-const { authenticate } = require('../middleware/auth');
+const { authenticate, JWT_SECRET } = require('../middleware/auth');
 const { createBridgeScript } = require('../utils/testBridge');
+const { extractAnswerKeyMap, stripAnswersFromHtml, gradeSubmission } = require('../utils/answerKeyEngine');
 const firebaseStore = require('../firebase');
 
 const isVercel = !!process.env.VERCEL;
@@ -148,7 +150,7 @@ router.get('/', authenticate, async (req, res) => {
     try {
       const localRows = await query.all(
         `SELECT t.id, t.test_code, t.title, t.description, t.duration_minutes, 
-                t.total_questions, t.subjects, t.hide_results_student, t.window_start, t.window_end, t.created_at,
+                t.total_questions, t.subjects, t.hide_results_student, t.allow_retake, t.window_start, t.window_end, t.created_at,
                 s.id AS submission_id, s.total_score, s.submitted_at
          FROM tests t
          LEFT JOIN submissions s ON s.id = (
@@ -188,6 +190,7 @@ router.get('/', authenticate, async (req, res) => {
                 total_questions: fbt.total_questions || 75,
                 subjects: fbt.subjects,
                 hide_results_student: fbt.hide_results_student ? 1 : 0,
+                allow_retake: fbt.allow_retake === 0 ? 0 : 1,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
                 created_at: fbt.created_at || new Date().toISOString(),
@@ -196,8 +199,11 @@ router.get('/', authenticate, async (req, res) => {
                 submitted_at: userSub ? userSub.submitted_at : null
               });
             } else {
-              if (fbt.window_start) existing.window_start = fbt.window_start;
-              if (fbt.window_end) existing.window_end = fbt.window_end;
+              if (fbt.window_start !== undefined) existing.window_start = fbt.window_start;
+              if (fbt.window_end !== undefined) existing.window_end = fbt.window_end;
+              if (fbt.allow_retake !== undefined) existing.allow_retake = fbt.allow_retake === 0 ? 0 : 1;
+              if (fbt.duration_minutes) existing.duration_minutes = fbt.duration_minutes;
+              if (fbt.title) existing.title = fbt.title;
               if (userSub && (!existing.submission_id || new Date(userSub.submitted_at || 0) >= new Date(existing.submitted_at || 0))) {
                 existing.submission_id = userSub.id;
                 existing.total_score = userSub.total_score;
@@ -242,6 +248,7 @@ router.get('/', authenticate, async (req, res) => {
         totalQuestions: t.total_questions,
         subjects: subjectsList || [],
         hideResultsStudent: false,
+        allowRetake: t.allow_retake !== 0,
         createdAt: t.created_at,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
@@ -261,6 +268,29 @@ router.get('/', authenticate, async (req, res) => {
 });
 
 /**
+ * POST /api/tests/:id/launch-ticket
+ * Issues a short-lived (120s) launch ticket so 7-day JWTs never leak into browser URLs
+ */
+router.post('/:id/launch-ticket', authenticate, async (req, res) => {
+  try {
+    const ticket = jwt.sign(
+      {
+        type: 'exam_ticket',
+        testId: String(req.params.id),
+        sessionToken: req.session.token,
+        userId: req.user.id,
+        email: req.user.email
+      },
+      JWT_SECRET,
+      { expiresIn: '120s' }
+    );
+    return res.json({ ticket });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to generate launch ticket' });
+  }
+});
+
+/**
  * GET /api/tests/:id/run
  * Serves the CBT HTML file with security, proctoring & scheduling window enforcement
  */
@@ -273,23 +303,55 @@ router.get('/:id/run', authenticate, async (req, res) => {
       test = await firebaseStore.getTest(testId);
     }
 
-    if (!test) {
-      return res.status(404).send('<h3>Test not found or inactive.</h3>');
+    if (!test || (test.is_active === 0 && req.user.role !== 'ADMIN')) {
+      return res.status(404).send('<h3>Test not found or currently paused.</h3>');
     }
 
-    // Window Scheduling Enforcement (Feature 3)
-    // Only check window for active attempts; rewatch mode is always accessible
+    // Retrieve past submission for candidate (Rewatch Mode) unless retake requested
     const isRetake = req.query.retake === '1' || req.query.retake === 'true';
+    let pastSubmission = null;
+    const sqliteUserId = req.user.sqliteId || req.user.id;
+
+    if (!isRetake) {
+      pastSubmission = await query.get(
+        `SELECT s.answers_json, s.total_score, s.submitted_at
+         FROM submissions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.test_id = ? AND (LOWER(u.email) = ? OR s.user_id = ?)
+         ORDER BY s.submitted_at DESC, s.id DESC LIMIT 1`,
+        [test.id, (req.user.email || '').toLowerCase(), sqliteUserId]
+      ).catch(() => null);
+
+      if (!pastSubmission && firebaseStore.isAvailable()) {
+        const subs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
+        const match = subs.find(s =>
+          String(s.test_id) === String(test.id) ||
+          (test.test_code && s.test_code && String(s.test_code) === String(test.test_code))
+        );
+        if (match) {
+          pastSubmission = {
+            answers_json: typeof match.answers_json === 'string' ? match.answers_json : JSON.stringify(match.answers_json || {}),
+            total_score: match.total_score,
+            submitted_at: match.submitted_at
+          };
+        }
+      }
+    }
+
+    // Window Scheduling & Retake Lock Enforcement
     const clientTz = req.query.tz || req.headers['x-timezone-offset'];
     const now = new Date();
     const startDate = parseWindowDate(test.window_start, clientTz);
     const endDate = parseWindowDate(test.window_end, clientTz);
 
-    if (startDate && startDate > now) {
+    if (startDate && startDate > now && req.user.role !== 'ADMIN') {
       return res.status(403).send(renderWindowNotice('UPCOMING', test.title, test.window_start));
     }
-    if (endDate && endDate < now && isRetake) {
+    if (endDate && endDate < now && (isRetake || !pastSubmission) && req.user.role !== 'ADMIN') {
       return res.status(403).send(renderWindowNotice('EXPIRED', test.title, test.window_end));
+    }
+    if (isRetake && Number(test.allow_retake) === 0 && req.user.role !== 'ADMIN') {
+      return res.status(403).send(renderWindowNotice('EXPIRED', `${test.title} (Single Attempt Only — Retakes Locked)`, new Date().toISOString()));
     }
 
     const fileName = test.file_name || `test_${test.id}.html`;
@@ -320,42 +382,32 @@ router.get('/:id/run', authenticate, async (req, res) => {
       return res.status(404).send('<h3>Test file not found on server storage.</h3>');
     }
 
-    // Retrieve past submission for candidate (Rewatch Mode) unless retake requested
-    let pastSubmission = null;
-    const sqliteUserId = req.user.sqliteId || req.user.id;
-
-    if (!isRetake) {
-      pastSubmission = await query.get(
-        `SELECT s.answers_json, s.total_score, s.submitted_at
-         FROM submissions s
-         JOIN users u ON u.id = s.user_id
-         WHERE s.test_id = ? AND (LOWER(u.email) = ? OR s.user_id = ?)
-         ORDER BY s.submitted_at DESC, s.id DESC LIMIT 1`,
-        [test.id, (req.user.email || '').toLowerCase(), sqliteUserId]
-      ).catch(() => null);
-
-      if (!pastSubmission && firebaseStore.isAvailable()) {
-        const subs = await firebaseStore.getStudentSubmissions(req.user.id, req.user.email);
-        const match = subs.find(s =>
-          String(s.test_id) === String(test.id) ||
-          (test.test_code && s.test_code && String(s.test_code) === String(test.test_code))
-        );
-        if (match) {
-          pastSubmission = {
-            answers_json: typeof match.answers_json === 'string' ? match.answers_json : JSON.stringify(match.answers_json || {}),
-            total_score: match.total_score,
-            submitted_at: match.submitted_at
-          };
+    // Strip official answers from HTML source during active exam attempts (keeps full answers on Rewatch!)
+    let serverGraded = false;
+    if (!pastSubmission) {
+      const extractedKeys = extractAnswerKeyMap(html);
+      if (Object.keys(extractedKeys).length > 0) {
+        if (firebaseStore.isAvailable()) {
+          firebaseStore.saveTestAnswers(String(test.id), extractedKeys).catch(() => {});
         }
+        html = stripAnswersFromHtml(html);
+        serverGraded = true;
       }
     }
 
-    // Create the security, proctoring & sync bridge
+    // Create the security, proctoring, tools & sync bridge
     const bridgeCode = createBridgeScript(
       test.id,
       req.session.token,
       req.user.name,
-      pastSubmission
+      pastSubmission,
+      {
+        serverGraded,
+        rollNo: `NTA-${String(req.user.id).slice(-6)}`,
+        testCode: test.test_code,
+        durationMinutes: test.duration_minutes,
+        allowRetake: Number(test.allow_retake) !== 0
+      }
     );
 
     // Inject before </body>
@@ -380,14 +432,15 @@ router.get('/:id/run', authenticate, async (req, res) => {
 router.post('/:id/submit', authenticate, async (req, res) => {
   try {
     const testId = req.params.id;
-    const {
+    let {
       totalScore = 0,
       correctCount = 0,
       incorrectCount = 0,
       unattemptedCount = 0,
       timeTakenSec = 0,
       answersJson = {},
-      proctoringPhotos = []
+      proctoringPhotos = [],
+      violations = {}
     } = req.body;
 
     let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
@@ -395,9 +448,42 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       test = await firebaseStore.getTest(testId);
     }
 
-    const totalAttempted = correctCount + incorrectCount;
-    const accuracy = totalAttempted > 0 ? parseFloat(((correctCount / totalAttempted) * 100).toFixed(1)) : 0;
-    const maxMarks = ((test?.total_questions) || 75) * 4;
+    // Server-side authoritative answer key lookup & grading
+    let answerKeyMap = null;
+    if (firebaseStore.isAvailable()) {
+      answerKeyMap = await firebaseStore.getTestAnswers(test?.id || testId);
+    }
+    if (!answerKeyMap || Object.keys(answerKeyMap).length === 0) {
+      let rawHtml = null;
+      if (test?.file_name) {
+        const fp = path.join(uploadDir, test.file_name);
+        if (fs.existsSync(fp)) rawHtml = fs.readFileSync(fp, 'utf8');
+      }
+      if (!rawHtml && firebaseStore.isAvailable()) {
+        rawHtml = await firebaseStore.getTestHtml(test?.id || testId);
+      }
+      if (rawHtml) {
+        answerKeyMap = extractAnswerKeyMap(rawHtml);
+      }
+    }
+
+    let gradedAnswerKey = null;
+    const serverGraded = gradeSubmission(answersJson, answerKeyMap);
+    let maxMarks = ((test?.total_questions) || 75) * 4;
+    let accuracy = 0;
+
+    if (serverGraded) {
+      totalScore = serverGraded.totalScore;
+      correctCount = serverGraded.correctCount;
+      incorrectCount = serverGraded.incorrectCount;
+      unattemptedCount = serverGraded.unattemptedCount;
+      maxMarks = serverGraded.maxMarks;
+      accuracy = serverGraded.accuracy;
+      gradedAnswerKey = serverGraded.answerKey;
+    } else {
+      const totalAttempted = correctCount + incorrectCount;
+      accuracy = totalAttempted > 0 ? parseFloat(((correctCount / totalAttempted) * 100).toFixed(1)) : 0;
+    }
 
     const deviceInfo = JSON.stringify({
       os: req.session.deviceOs || 'Unknown OS',
@@ -406,6 +492,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
     });
 
     const proctoringJson = typeof proctoringPhotos === 'string' ? proctoringPhotos : JSON.stringify(proctoringPhotos || []);
+    const violationsJson = typeof violations === 'string' ? violations : JSON.stringify(violations || {});
     const sqliteUserId = req.user.sqliteId || req.user.id;
     let maxLocalSubId = 0;
     try {
@@ -418,8 +505,8 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       await query.run(
         `INSERT OR REPLACE INTO submissions 
          (id, user_id, test_id, session_id, total_score, max_marks, correct_count, incorrect_count, 
-          unattempted_count, accuracy_percent, time_taken_sec, answers_json, proctoring_photos, device_info)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          unattempted_count, accuracy_percent, time_taken_sec, answers_json, proctoring_photos, violations_json, device_info)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           submissionId,
           sqliteUserId,
@@ -434,6 +521,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
           timeTakenSec,
           typeof answersJson === 'string' ? answersJson : JSON.stringify(answersJson),
           proctoringJson,
+          violationsJson,
           deviceInfo
         ]
       );
@@ -460,16 +548,22 @@ router.post('/:id/submit', authenticate, async (req, res) => {
         time_taken_sec: timeTakenSec,
         answers_json: typeof answersJson === 'string' ? answersJson : JSON.stringify(answersJson),
         proctoring_photos: proctoringPhotos || [],
+        violations: violations || {},
         device_info: deviceInfo,
         submitted_at: new Date().toISOString()
       }).catch(err => console.error('[Firebase] saveSubmission error:', err.message));
     }
 
     return res.json({
-      message: 'Submission successfully recorded with proctoring audit',
+      message: 'Submission successfully recorded and verified',
       submissionId,
       score: totalScore,
-      accuracy
+      correctCount,
+      incorrectCount,
+      unattemptedCount,
+      maxMarks,
+      accuracy,
+      answerKey: gradedAnswerKey
     });
   } catch (error) {
     console.error('Submit test error:', error);

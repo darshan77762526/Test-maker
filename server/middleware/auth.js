@@ -98,9 +98,13 @@ function isApiRequest(req) {
 async function authenticate(req, res, next) {
   try {
     let token = null;
+    let isLaunchTicket = false;
     const authHeader = req.headers['authorization'];
     if (authHeader && authHeader.startsWith('Bearer ')) {
       token = authHeader.substring(7).trim();
+    } else if (req.query && req.query.ticket) {
+      token = req.query.ticket;
+      isLaunchTicket = true;
     } else if (req.query && req.query.token) {
       token = req.query.token;
     }
@@ -115,6 +119,13 @@ async function authenticate(req, res, next) {
     let decoded;
     try {
       decoded = jwt.verify(token, JWT_SECRET);
+      if (isLaunchTicket && decoded.type === 'exam_ticket') {
+        if (req.params && req.params.id && decoded.testId && String(decoded.testId) !== String(req.params.id)) {
+          throw new Error('Ticket test scope mismatch');
+        }
+        token = decoded.sessionToken;
+        decoded = jwt.verify(token, JWT_SECRET);
+      }
     } catch (err) {
       if (!isApiRequest(req) && req.accepts('html')) {
         return res.status(401).send(renderTerminationPage('token_expired'));

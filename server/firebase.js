@@ -13,6 +13,12 @@ const defaultServiceAccount = {
 let db = null;
 let isInitialized = false;
 
+// Short-lived per-container memory cache to drastically cut Firebase RTDB bandwidth on frequent reads
+const memoryCache = {
+  broadcast: { val: undefined, exp: 0 },
+  testsList: { val: null, exp: 0 }
+};
+
 function initFirebase() {
   if (isInitialized && db) return db;
 
@@ -82,16 +88,27 @@ const firebaseStore = {
     return snap.val();
   },
 
-  async getUsersCount() {
+  async getAllUsers() {
     const rtdb = initFirebase();
-    if (!rtdb) return 0;
+    if (!rtdb) return [];
     try {
       const snap = await rtdb.ref('cbt/users').once('value');
       const val = snap.val();
-      return val ? Object.keys(val).length : 0;
+      return val ? Object.values(val) : [];
     } catch (e) {
-      return 0;
+      return [];
     }
+  },
+
+  async deleteUser(email) {
+    const rtdb = initFirebase();
+    if (!rtdb || !email) return;
+    await rtdb.ref(`cbt/users/${safeKey(email)}`).remove().catch(() => {});
+  },
+
+  async getUsersCount() {
+    const users = await this.getAllUsers();
+    return users.filter(u => (u.role || 'STUDENT') === 'STUDENT').length;
   },
 
   // Sessions
@@ -183,6 +200,28 @@ const firebaseStore = {
       }
     } catch (e) {
       console.error('[Firebase] terminateSession error:', e.message);
+    }
+  },
+
+  async logoutSession(sessionId, token = null) {
+    const rtdb = initFirebase();
+    if (!rtdb) return;
+    try {
+      const updates = {};
+      if (sessionId) {
+        updates[`cbt/sessions/${sessionId}/is_active`] = 0;
+        updates[`cbt/sessions/${sessionId}/terminated_reason`] = 'user_logged_out';
+      }
+      if (token) {
+        const tKey = safeKey(token);
+        updates[`cbt/sessions_by_token/${tKey}/isActive`] = 0;
+        updates[`cbt/sessions_by_token/${tKey}/terminatedReason`] = 'user_logged_out';
+      }
+      if (Object.keys(updates).length > 0) {
+        await rtdb.ref().update(updates);
+      }
+    } catch (e) {
+      console.error('[Firebase] logoutSession error:', e.message);
     }
   },
 
@@ -280,32 +319,67 @@ const firebaseStore = {
     await rtdb.ref(`cbt/upload_chunks/${safeKey(uploadId)}`).remove().catch(() => {});
   },
 
+  async saveTestAnswers(testKey, answerKeyMap) {
+    const rtdb = initFirebase();
+    if (!rtdb || !testKey || !answerKeyMap) return;
+    await rtdb.ref(`cbt/test_answers/${testKey}`).set({
+      keys: answerKeyMap,
+      updatedAt: new Date().toISOString()
+    });
+  },
+
+  async getTestAnswers(idOrCode) {
+    const rtdb = initFirebase();
+    if (!rtdb || !idOrCode) return null;
+    try {
+      const snap = await rtdb.ref(`cbt/test_answers/${idOrCode}`).once('value');
+      if (snap.exists()) return snap.val().keys || snap.val();
+      const testMeta = await this.getTest(idOrCode);
+      if (testMeta && testMeta.id) {
+        const s2 = await rtdb.ref(`cbt/test_answers/${testMeta.id}`).once('value');
+        if (s2.exists()) return s2.val().keys || s2.val();
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  },
+
   async saveTest(test) {
     const rtdb = initFirebase();
     if (!rtdb) return;
     const key = String(test.id || safeKey(test.test_code));
-    const { html_content, ...metadata } = test;
+    const { html_content, answer_key_map, ...metadata } = test;
     if (html_content) {
       await this.saveTestHtml(key, html_content);
+    }
+    if (answer_key_map && Object.keys(answer_key_map).length > 0) {
+      await this.saveTestAnswers(key, answer_key_map);
     }
     await rtdb.ref(`cbt/tests/${key}`).set({
       ...metadata,
       has_html: !!html_content || !!metadata.has_html,
       updatedAt: new Date().toISOString()
     });
+    memoryCache.testsList = { val: null, exp: 0 };
   },
 
-  async getTests() {
+  async getTests(forceRefresh = false) {
     const rtdb = initFirebase();
     if (!rtdb) return [];
+    if (!forceRefresh && memoryCache.testsList.val && Date.now() < memoryCache.testsList.exp) {
+      return memoryCache.testsList.val;
+    }
     try {
       const snap = await rtdb.ref('cbt/tests').once('value');
       const val = snap.val();
       if (!val) return [];
-      return Object.values(val).map(t => {
+      const list = Object.values(val).map(t => {
         const { html_content, ...meta } = t;
         return meta;
       });
+      memoryCache.testsList = { val: list, exp: Date.now() + 3000 };
+      return list;
     } catch (e) {
       return [];
     }
@@ -339,13 +413,33 @@ const firebaseStore = {
     try {
       await rtdb.ref(`cbt/tests/${testId}`).remove();
       await rtdb.ref(`cbt/test_html/${testId}`).remove();
+      await rtdb.ref(`cbt/test_answers/${testId}`).remove();
       if (testCode) {
         await rtdb.ref(`cbt/tests/${safeKey(testCode)}`).remove();
         await rtdb.ref(`cbt/test_html/${safeKey(testCode)}`).remove();
+        await rtdb.ref(`cbt/test_answers/${safeKey(testCode)}`).remove();
         await rtdb.ref(`cbt/deleted_tests/${safeKey(testCode)}`).set({
           deletedAt: new Date().toISOString()
         });
       }
+
+      // Purge orphaned submissions associated with the deleted test
+      const subSnap = await rtdb.ref('cbt/submissions').once('value');
+      const subVal = subSnap.val();
+      if (subVal) {
+        const updates = {};
+        for (const [k, s] of Object.entries(subVal)) {
+          const matchesId = testId && String(s.test_id) === String(testId);
+          const matchesCode = testCode && s.test_code && String(s.test_code).toLowerCase() === String(testCode).toLowerCase();
+          if (matchesId || matchesCode) {
+            updates[`cbt/submissions/${k}`] = null;
+          }
+        }
+        if (Object.keys(updates).length > 0) {
+          await rtdb.ref().update(updates);
+        }
+      }
+      memoryCache.testsList = { val: null, exp: 0 };
     } catch (e) {
       console.error('[Firebase] deleteTest error:', e.message);
     }
@@ -389,11 +483,12 @@ const firebaseStore = {
     }
   },
 
-  async getSubmissions(testId = null) {
+  async getSubmissions(testId = null, limit = 1000) {
     const rtdb = initFirebase();
     if (!rtdb) return [];
     try {
-      const snap = await rtdb.ref('cbt/submissions').limitToLast(200).once('value');
+      const ref = limit ? rtdb.ref('cbt/submissions').limitToLast(limit) : rtdb.ref('cbt/submissions');
+      const snap = await ref.once('value');
       const val = snap.val();
       if (!val) return [];
       let list = Object.values(val);
@@ -433,12 +528,14 @@ const firebaseStore = {
     const rtdb = initFirebase();
     if (!rtdb) return;
     try {
-      await rtdb.ref('cbt/broadcast').set({
+      const payload = {
         message,
         level,
         active: true,
         updatedAt: new Date().toISOString()
-      });
+      };
+      await rtdb.ref('cbt/broadcast').set(payload);
+      memoryCache.broadcast = { val: payload, exp: Date.now() + 3000 };
     } catch (e) {
       console.error('[Firebase] setBroadcast error:', e.message);
     }
@@ -447,11 +544,15 @@ const firebaseStore = {
   async getBroadcast() {
     const rtdb = initFirebase();
     if (!rtdb) return null;
+    if (memoryCache.broadcast.val !== undefined && Date.now() < memoryCache.broadcast.exp) {
+      return memoryCache.broadcast.val;
+    }
     try {
       const snap = await rtdb.ref('cbt/broadcast').once('value');
       const val = snap.val();
-      if (val && val.active) return val;
-      return null;
+      const activeVal = (val && val.active) ? val : null;
+      memoryCache.broadcast = { val: activeVal, exp: Date.now() + 3000 };
+      return activeVal;
     } catch (e) {
       return null;
     }
@@ -466,6 +567,7 @@ const firebaseStore = {
         message: '',
         clearedAt: new Date().toISOString()
       });
+      memoryCache.broadcast = { val: null, exp: Date.now() + 3000 };
     } catch (e) {
       console.error('[Firebase] clearBroadcast error:', e.message);
     }

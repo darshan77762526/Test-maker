@@ -3,10 +3,12 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const zlib = require('zlib');
+const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const { query } = require('../db');
 const { authenticate, requireAdmin } = require('../middleware/auth');
 const { parseCbtHtml } = require('../utils/htmlParser');
+const { extractAnswerKeyMap } = require('../utils/answerKeyEngine');
 const firebaseStore = require('../firebase');
 
 // Apply admin guard across all admin endpoints
@@ -68,6 +70,13 @@ function normalizeWindowDate(val) {
   return !isNaN(d.getTime()) ? d.toISOString() : val;
 }
 
+function parseBinaryFlag(val, defaultBit = 0) {
+  if (val === undefined || val === null || val === '') return defaultBit;
+  if (val === false || val === 0 || val === '0' || String(val).trim().toLowerCase() === 'false') return 0;
+  if (val === true || val === 1 || val === '1' || String(val).trim().toLowerCase() === 'true') return 1;
+  return defaultBit;
+}
+
 async function generateUniqueTestId() {
   let maxId = 0;
   try {
@@ -94,6 +103,7 @@ async function publishParsedTest({
   descriptionOverride = '',
   testCodeOverride = '',
   hideResultsStudent = '0',
+  allowRetake = '1',
   windowStartRaw = null,
   windowEndRaw = null
 }) {
@@ -111,9 +121,11 @@ async function publishParsedTest({
   }
 
   const parsed = parseCbtHtml(fileContent, originalName);
+  const answerKeyMap = extractAnswerKeyMap(fileContent);
   const title = (titleOverride && titleOverride.trim()) || parsed.title;
   const durationMinutes = parseInt(durationOverride, 10) || parsed.durationMinutes;
-  const hideResults = hideResultsStudent === '1' || hideResultsStudent === true || hideResultsStudent === 1 ? 1 : 0;
+  const hideResults = parseBinaryFlag(hideResultsStudent, 0);
+  const retakeFlag = parseBinaryFlag(allowRetake, 1);
   const windowStart = normalizeWindowDate(windowStartRaw);
   const windowEnd = normalizeWindowDate(windowEndRaw);
 
@@ -133,8 +145,8 @@ async function publishParsedTest({
 
   await query.run(
     `INSERT OR REPLACE INTO tests 
-     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, window_start, window_end, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+     (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, window_start, window_end, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
     [
       testId,
       testCode,
@@ -145,6 +157,7 @@ async function publishParsedTest({
       parsed.totalQuestions,
       JSON.stringify(parsed.subjects),
       hideResults,
+      retakeFlag,
       windowStart,
       windowEnd
     ]
@@ -161,11 +174,13 @@ async function publishParsedTest({
       total_questions: parsed.totalQuestions,
       subjects: parsed.subjects,
       hide_results_student: hideResults,
+      allow_retake: retakeFlag,
       window_start: windowStart,
       window_end: windowEnd,
       is_active: 1,
       created_at: new Date().toISOString(),
-      html_content: fileContent
+      html_content: fileContent,
+      answer_key_map: answerKeyMap
     });
   }
 
@@ -177,6 +192,7 @@ async function publishParsedTest({
     totalQuestions: parsed.totalQuestions,
     subjects: parsed.subjects,
     hideResultsStudent: hideResults === 1,
+    allowRetake: retakeFlag === 1,
     windowStart,
     windowEnd
   };
@@ -392,6 +408,7 @@ router.post('/upload', singleUploadMiddleware, async (req, res) => {
       descriptionOverride: req.body.description,
       testCodeOverride: req.body.testCode,
       hideResultsStudent: req.body.hideResultsStudent,
+      allowRetake: req.body.allowRetake,
       windowStartRaw: req.body.windowStart,
       windowEndRaw: req.body.windowEnd
     });
@@ -448,6 +465,7 @@ router.post('/upload/finalize', async (req, res) => {
     description,
     testCode,
     hideResultsStudent,
+    allowRetake,
     windowStart,
     windowEnd
   } = req.body || {};
@@ -490,6 +508,7 @@ router.post('/upload/finalize', async (req, res) => {
       descriptionOverride: description,
       testCodeOverride: testCode,
       hideResultsStudent,
+      allowRetake,
       windowStartRaw: windowStart,
       windowEndRaw: windowEnd
     });
@@ -533,24 +552,25 @@ router.get('/tests', async (req, res) => {
       );
     } catch (e) {}
 
-    // Synchronize tests from Firebase if SQLite was fresh/cold
+    // Synchronize tests & aggregate true attempt stats from Firebase after cold starts
+    let fbSubs = [];
     if (firebaseStore.isAvailable()) {
       try {
-        const fbTests = await firebaseStore.getTests();
+        const [fbTests, allFbSubs] = await Promise.all([
+          firebaseStore.getTests(true),
+          firebaseStore.getSubmissions(null, 2000)
+        ]);
+        fbSubs = allFbSubs || [];
+
         if (fbTests && fbTests.length > 0) {
           for (const fbt of fbTests) {
             const exists = localTests.find(lt => String(lt.id) === String(fbt.id) || lt.test_code === fbt.test_code);
-            if (!exists && fbt.is_active !== 0) {
+            if (!exists) {
               const fName = fbt.file_name || `test_${fbt.id}.html`;
-              const fPath = path.join(uploadDir, fName);
-              if (!fs.existsSync(fPath) && fbt.html_content) {
-                try { fs.writeFileSync(fPath, fbt.html_content, 'utf8'); } catch (e) {}
-              }
-
               await query.run(
                 `INSERT OR REPLACE INTO tests 
-                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, window_start, window_end, is_active)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+                 (id, test_code, title, description, file_name, duration_minutes, total_questions, subjects, hide_results_student, allow_retake, window_start, window_end, is_active)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                   fbt.id,
                   fbt.test_code,
@@ -561,8 +581,10 @@ router.get('/tests', async (req, res) => {
                   fbt.total_questions || 75,
                   typeof fbt.subjects === 'string' ? fbt.subjects : JSON.stringify(fbt.subjects || []),
                   fbt.hide_results_student ? 1 : 0,
+                  fbt.allow_retake === 0 ? 0 : 1,
                   fbt.window_start || null,
-                  fbt.window_end || null
+                  fbt.window_end || null,
+                  fbt.is_active === 0 ? 0 : 1
                 ]
               ).catch(() => {});
 
@@ -575,13 +597,21 @@ router.get('/tests', async (req, res) => {
                 total_questions: fbt.total_questions || 75,
                 subjects: fbt.subjects,
                 hide_results_student: fbt.hide_results_student ? 1 : 0,
+                allow_retake: fbt.allow_retake === 0 ? 0 : 1,
                 window_start: fbt.window_start || null,
                 window_end: fbt.window_end || null,
-                is_active: 1,
+                is_active: fbt.is_active === 0 ? 0 : 1,
                 total_attempts: 0,
                 avg_score: 0,
                 created_at: fbt.created_at || new Date().toISOString()
               });
+            } else {
+              if (fbt.is_active !== undefined) exists.is_active = fbt.is_active === 0 ? 0 : 1;
+              if (fbt.allow_retake !== undefined) exists.allow_retake = fbt.allow_retake === 0 ? 0 : 1;
+              if (fbt.duration_minutes) exists.duration_minutes = fbt.duration_minutes;
+              if (fbt.title) exists.title = fbt.title;
+              if (fbt.window_start !== undefined) exists.window_start = fbt.window_start;
+              if (fbt.window_end !== undefined) exists.window_end = fbt.window_end;
             }
           }
         }
@@ -598,6 +628,15 @@ router.get('/tests', async (req, res) => {
         subjects = [t.subjects];
       }
 
+      const matchingSubs = fbSubs.filter(s =>
+        String(s.test_id) === String(t.id) ||
+        (s.test_code && t.test_code && String(s.test_code) === String(t.test_code))
+      );
+      const totalAttempts = Math.max(t.total_attempts || 0, matchingSubs.length);
+      const avgScore = matchingSubs.length > 0
+        ? (matchingSubs.reduce((sum, s) => sum + (Number(s.total_score) || 0), 0) / matchingSubs.length).toFixed(1)
+        : (t.avg_score ? parseFloat(t.avg_score).toFixed(1) : 0);
+
       return {
         id: t.id,
         testCode: t.test_code,
@@ -607,15 +646,17 @@ router.get('/tests', async (req, res) => {
         totalQuestions: t.total_questions,
         subjects,
         hideResultsStudent: t.hide_results_student === 1,
+        allowRetake: t.allow_retake !== 0,
         windowStart: t.window_start || null,
         windowEnd: t.window_end || null,
-        isActive: t.is_active === 1,
-        totalAttempts: t.total_attempts || 0,
-        avgScore: t.avg_score ? parseFloat(t.avg_score).toFixed(1) : 0,
+        isActive: t.is_active !== 0,
+        totalAttempts,
+        avgScore,
         createdAt: t.created_at
       };
     });
 
+    formatted.sort((a, b) => Number(b.id) - Number(a.id));
     return res.json({ tests: formatted });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to fetch test catalog' });
@@ -623,44 +664,103 @@ router.get('/tests', async (req, res) => {
 });
 
 /**
+ * GET /api/admin/tests/:id/leaderboard
+ * Admin-only test leaderboard & aggregate analytics (hidden from students)
+ */
+router.get('/tests/:id/leaderboard', async (req, res) => {
+  try {
+    const testId = req.params.id;
+    let test = await query.get('SELECT * FROM tests WHERE id = ? OR test_code = ?', [testId, testId]).catch(() => null);
+    if (!test && firebaseStore.isAvailable()) {
+      test = await firebaseStore.getTest(testId);
+    }
+    if (!test) return res.status(404).json({ error: 'Test not found' });
+
+    let subs = [];
+    if (firebaseStore.isAvailable()) {
+      const fbAll = await firebaseStore.getSubmissions(null, 2000);
+      subs = fbAll.filter(s =>
+        String(s.test_id) === String(test.id) ||
+        (test.test_code && s.test_code && String(s.test_code) === String(test.test_code))
+      );
+    }
+    if (subs.length === 0) {
+      subs = await query.all(
+        `SELECT s.*, u.name AS user_name, u.email AS user_email
+         FROM submissions s JOIN users u ON u.id = s.user_id
+         WHERE s.test_id = ?`,
+        [test.id]
+      ).catch(() => []);
+    }
+
+    const sorted = subs.slice().sort((a, b) => {
+      const scoreDiff = (Number(b.total_score) || 0) - (Number(a.total_score) || 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      return (Number(a.time_taken_sec) || 0) - (Number(b.time_taken_sec) || 0);
+    });
+
+    const totalAttempts = sorted.length;
+    const avgScore = totalAttempts > 0
+      ? parseFloat((sorted.reduce((sum, s) => sum + (Number(s.total_score) || 0), 0) / totalAttempts).toFixed(1))
+      : 0;
+    const topScore = totalAttempts > 0 ? (Number(sorted[0].total_score) || 0) : 0;
+    const topperName = totalAttempts > 0 ? (sorted[0].user_name || 'Candidate') : '--';
+
+    return res.json({
+      test: { id: test.id, title: test.title, testCode: test.test_code, maxMarks: (test.total_questions || 75) * 4 },
+      summary: { totalAttempts, avgScore, topScore, topperName },
+      rankings: sorted.map((s, idx) => ({
+        rank: idx + 1,
+        submissionId: s.id,
+        studentName: s.user_name || 'Candidate',
+        studentEmail: s.user_email || '',
+        totalScore: s.total_score || 0,
+        maxMarks: s.max_marks || ((test.total_questions || 75) * 4),
+        correct: s.correct_count || 0,
+        incorrect: s.incorrect_count || 0,
+        accuracy: s.accuracy_percent || 0,
+        timeTakenSec: s.time_taken_sec || 0,
+        tabSwitches: s.violations?.tabSwitches || 0,
+        submittedAt: s.submitted_at
+      }))
+    });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to generate leaderboard' });
+  }
+});
+
+/**
  * PATCH /api/admin/tests/:id
- * Toggle test settings (window scheduling, active state, title, duration)
+ * Update test settings (window scheduling, active state, retake policy, title, duration)
  */
 router.patch('/tests/:id', async (req, res) => {
   try {
     const testId = req.params.id;
-    const { hideResultsStudent, isActive, title, durationMinutes, windowStart, windowEnd } = req.body;
+    const { hideResultsStudent, allowRetake, isActive, title, durationMinutes, windowStart, windowEnd } = req.body;
 
     const updates = [];
     const params = [];
 
     if (hideResultsStudent !== undefined) {
       updates.push('hide_results_student = ?');
-      params.push(hideResultsStudent ? 1 : 0);
+      params.push(parseBinaryFlag(hideResultsStudent, 0));
+    }
+    if (allowRetake !== undefined) {
+      updates.push('allow_retake = ?');
+      params.push(parseBinaryFlag(allowRetake, 1));
     }
     if (isActive !== undefined) {
       updates.push('is_active = ?');
-      params.push(isActive ? 1 : 0);
+      params.push(parseBinaryFlag(isActive, 1));
     }
     if (title) {
       updates.push('title = ?');
-      params.push(title.trim());
+      params.push(String(title).trim());
     }
     if (durationMinutes) {
       updates.push('duration_minutes = ?');
       params.push(parseInt(durationMinutes, 10));
     }
-    function normalizeWindowDate(val) {
-      if (!val) return null;
-      val = String(val).trim();
-      if (!val) return null;
-      if (val.endsWith('Z') || /[+-]\d{2}:?\d{2}$/.test(val)) return val;
-      const istDate = new Date(val.replace(' ', 'T') + '+05:30');
-      if (!isNaN(istDate.getTime())) return istDate.toISOString();
-      const d = new Date(val);
-      return !isNaN(d.getTime()) ? d.toISOString() : val;
-    }
-
     if (windowStart !== undefined) {
       const normStart = normalizeWindowDate(windowStart);
       updates.push('window_start = ?');
@@ -677,20 +777,23 @@ router.patch('/tests/:id', async (req, res) => {
     }
 
     params.push(testId);
-    await query.run(`UPDATE tests SET ${updates.join(', ')} WHERE id = ?`, params);
+    await query.run(`UPDATE tests SET ${updates.join(', ')} WHERE id = ?`, params).catch(() => {});
 
     if (firebaseStore.isAvailable()) {
       try {
         const rtdb = firebaseStore.getDb();
         if (rtdb) {
           const fbUpdate = {};
-          if (hideResultsStudent !== undefined) fbUpdate['hide_results_student'] = hideResultsStudent ? 1 : 0;
-          if (isActive !== undefined) fbUpdate['is_active'] = isActive ? 1 : 0;
-          if (title) fbUpdate['title'] = title.trim();
+          if (hideResultsStudent !== undefined) fbUpdate['hide_results_student'] = parseBinaryFlag(hideResultsStudent, 0);
+          if (allowRetake !== undefined) fbUpdate['allow_retake'] = parseBinaryFlag(allowRetake, 1);
+          if (isActive !== undefined) fbUpdate['is_active'] = parseBinaryFlag(isActive, 1);
+          if (title) fbUpdate['title'] = String(title).trim();
           if (durationMinutes) fbUpdate['duration_minutes'] = parseInt(durationMinutes, 10);
           if (windowStart !== undefined) fbUpdate['window_start'] = normalizeWindowDate(windowStart);
           if (windowEnd !== undefined) fbUpdate['window_end'] = normalizeWindowDate(windowEnd);
+          fbUpdate['updatedAt'] = new Date().toISOString();
           await rtdb.ref(`cbt/tests/${testId}`).update(fbUpdate);
+          await firebaseStore.getTests(true);
         }
       } catch (e) {}
     }
@@ -772,7 +875,9 @@ router.get('/results', async (req, res) => {
               submittedAt: s.submitted_at,
               deviceOs: device.os || 'Unknown',
               deviceBrowser: device.browser || 'Unknown',
-              deviceIp: device.ip || 'Unknown'
+              deviceIp: device.ip || 'Unknown',
+              tabSwitches: (s.violations && s.violations.tabSwitches) || 0,
+              fullscreenExits: (s.violations && s.violations.fullscreenExits) || 0
             };
           })
         });
@@ -878,7 +983,8 @@ router.get('/results/:submissionId', async (req, res) => {
             submittedAt: fbSub.submitted_at,
             device,
             answers,
-            proctoringPhotos
+            proctoringPhotos,
+            violations: fbSub.violations || {}
           }
         });
       }
@@ -891,10 +997,12 @@ router.get('/results/:submissionId', async (req, res) => {
     let answers = {};
     let device = {};
     let proctoringPhotos = [];
+    let violations = {};
     try {
       answers = JSON.parse(sub.answers_json || '{}');
       device = JSON.parse(sub.device_info || '{}');
       proctoringPhotos = sub.proctoring_photos ? (typeof sub.proctoring_photos === 'string' ? JSON.parse(sub.proctoring_photos) : sub.proctoring_photos) : [];
+      violations = sub.violations_json ? JSON.parse(sub.violations_json) : {};
     } catch (e) {}
 
     return res.json({
@@ -914,7 +1022,8 @@ router.get('/results/:submissionId', async (req, res) => {
         submittedAt: sub.submitted_at,
         device,
         answers,
-        proctoringPhotos
+        proctoringPhotos,
+        violations
       }
     });
   } catch (error) {
@@ -1039,6 +1148,103 @@ router.get('/export/csv', async (req, res) => {
     return res.send(csv);
   } catch (error) {
     return res.status(500).send('Error generating CSV export');
+  }
+});
+
+/**
+ * Candidate Roster Management APIs (List, Reset Password, Enable/Disable, Delete)
+ */
+router.get('/students', async (req, res) => {
+  try {
+    const userMap = new Map();
+    const localUsers = await query.all("SELECT id, name, email, role, created_at FROM users WHERE role != 'ADMIN'").catch(() => []);
+    for (const u of localUsers) {
+      const email = String(u.email || '').toLowerCase();
+      if (email) userMap.set(email, { id: u.id, name: u.name, email, role: u.role || 'STUDENT', createdAt: u.created_at, disabled: false });
+    }
+
+    let subs = [];
+    if (firebaseStore.isAvailable()) {
+      const [fbUsers, fbSubs] = await Promise.all([
+        firebaseStore.getAllUsers(),
+        firebaseStore.getSubmissions(null, 2000)
+      ]);
+      subs = fbSubs || [];
+      for (const fu of fbUsers) {
+        if ((fu.role || 'STUDENT') === 'ADMIN') continue;
+        const email = String(fu.email || '').toLowerCase();
+        if (email) {
+          userMap.set(email, {
+            id: fu.id,
+            name: fu.name || 'Student',
+            email,
+            role: fu.role || 'STUDENT',
+            createdAt: fu.createdAt || null,
+            disabled: !!fu.disabled
+          });
+        }
+      }
+    }
+
+    const students = Array.from(userMap.values()).map(st => ({
+      ...st,
+      attemptsCount: subs.filter(s => String(s.user_email || '').toLowerCase() === st.email).length
+    }));
+    students.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+
+    return res.json({ students });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to retrieve student roster' });
+  }
+});
+
+router.patch('/students/:email/password', async (req, res) => {
+  try {
+    const cleanEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
+    const newPassword = String(req.body?.newPassword || '').trim();
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+    }
+    const newHash = await bcrypt.hash(newPassword, 10);
+    await query.run('UPDATE users SET password_hash = ? WHERE email = ?', [newHash, cleanEmail]).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      const fbUser = await firebaseStore.getUser(cleanEmail);
+      if (fbUser) {
+        await firebaseStore.saveUser({ ...fbUser, password_hash: newHash });
+      }
+    }
+    return res.json({ message: `Password updated for ${cleanEmail}` });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to reset student password' });
+  }
+});
+
+router.patch('/students/:email/status', async (req, res) => {
+  try {
+    const cleanEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
+    const disabled = !!req.body?.disabled;
+    if (firebaseStore.isAvailable()) {
+      const fbUser = await firebaseStore.getUser(cleanEmail);
+      if (fbUser) {
+        await firebaseStore.saveUser({ ...fbUser, disabled });
+      }
+    }
+    return res.json({ message: `${cleanEmail} ${disabled ? 'disabled' : 're-enabled'}` });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to update account status' });
+  }
+});
+
+router.delete('/students/:email', async (req, res) => {
+  try {
+    const cleanEmail = decodeURIComponent(req.params.email).trim().toLowerCase();
+    await query.run('DELETE FROM users WHERE email = ?', [cleanEmail]).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.deleteUser(cleanEmail);
+    }
+    return res.json({ message: `Removed candidate ${cleanEmail}` });
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to delete student account' });
   }
 });
 

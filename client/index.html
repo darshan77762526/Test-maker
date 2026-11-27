@@ -164,9 +164,12 @@
           <h2 class="text-2xl font-bold mt-2" id="student-welcome-name">Welcome</h2>
           <p class="text-xs sm:text-sm text-slate-300 mt-1">Select an active CBT paper below to begin your computer-based test session.</p>
         </div>
-        <div class="bg-white/10 border border-white/20 rounded-xl p-4 text-xs space-y-1">
+        <div class="bg-white/10 border border-white/20 rounded-xl p-4 text-xs space-y-1.5">
           <div><i class="fa-solid fa-laptop text-sky-400 mr-1.5"></i> <span id="student-device-info">Device verified</span></div>
-          <div><i class="fa-solid fa-shield-check text-emerald-400 mr-1.5"></i> <span>Single session protected</span></div>
+          <div class="flex items-center justify-between gap-3">
+            <span><i class="fa-solid fa-shield-check text-emerald-400 mr-1.5"></i> Single session protected</span>
+            <button id="btn-student-system-check" type="button" class="px-2.5 py-1 rounded bg-sky-500/30 hover:bg-sky-500/50 text-sky-200 border border-sky-400/40 font-bold text-[11px] transition">Test Camera</button>
+          </div>
         </div>
       </div>
 
@@ -318,6 +321,9 @@
         <button class="admin-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="admin-tab-tests">
           <i class="fa-solid fa-layer-group mr-1.5"></i> Manage Published Papers
         </button>
+        <button class="admin-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="admin-tab-students">
+          <i class="fa-solid fa-user-graduate mr-1.5"></i> Candidate Roster
+        </button>
         <button class="admin-tab-btn px-4 py-2.5 font-bold text-xs sm:text-sm text-slate-600 hover:text-slate-900 border-b-2 border-transparent whitespace-nowrap" data-target="admin-tab-broadcast">
           <i class="fa-solid fa-bullhorn mr-1.5 text-amber-500"></i> Live Errata & Broadcast
         </button>
@@ -405,19 +411,33 @@
               </div>
             </div>
 
-            <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
-              <label class="text-xs font-bold text-slate-800 uppercase tracking-wider block">Candidate Result Visibility</label>
-              <div class="flex items-center gap-4">
-                <label class="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
-                  <input type="radio" name="hideResults" value="1" checked class="accent-sky-600" />
-                  <span>Admin Only (Scores Hidden from Students)</span>
-                </label>
-                <label class="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
-                  <input type="radio" name="hideResults" value="0" class="accent-sky-600" />
-                  <span>Show Full Analysis to Students</span>
-                </label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+                <label class="text-xs font-bold text-slate-800 uppercase tracking-wider block">Candidate Retake Policy</label>
+                <div class="flex flex-col gap-1.5">
+                  <label class="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
+                    <input type="radio" name="allowRetake" value="1" checked class="accent-sky-600" />
+                    <span>Allow Multiple Retakes (Practice)</span>
+                  </label>
+                  <label class="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
+                    <input type="radio" name="allowRetake" value="0" class="accent-red-600" />
+                    <span>Single Attempt Only (Lock Retake)</span>
+                  </label>
+                </div>
               </div>
-              <p class="text-[11px] text-slate-500">When set to "Admin Only", candidates only receive an exam completion confirmation; results remain confidential in Admin console.</p>
+              <div class="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
+                <label class="text-xs font-bold text-slate-800 uppercase tracking-wider block">Leaderboard &amp; Peer Ranks</label>
+                <div class="flex flex-col gap-1.5">
+                  <label class="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
+                    <input type="radio" name="hideResults" value="1" checked class="accent-sky-600" />
+                    <span>Admin Only (Hide Peer Ranks &amp; Toppers)</span>
+                  </label>
+                  <label class="flex items-center gap-2 cursor-pointer text-xs font-semibold text-slate-700">
+                    <input type="radio" name="hideResults" value="0" class="accent-sky-600" />
+                    <span>Show Analysis to Student</span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div id="upload-progress-box" class="hidden bg-sky-50 border border-sky-200 rounded-lg p-3 space-y-1.5">
@@ -498,6 +518,39 @@
               <tbody id="table-tests-body" class="divide-y divide-slate-200">
                 <!-- Dynamically populated -->
               </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4.5: CANDIDATE ROSTER MANAGEMENT -->
+      <div id="admin-tab-students" class="admin-tab-content hidden space-y-4">
+        <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-bold text-sm text-slate-800">Enrolled Candidate Accounts</h3>
+              <p class="text-xs text-slate-500">Manage student logins, reset passwords, disable accounts, or remove entries</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <input type="text" id="admin-student-search" placeholder="Search name or email..." class="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-sky-600" />
+              <button id="btn-refresh-students" class="text-xs bg-white border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg font-semibold text-slate-700 shadow-sm flex items-center gap-1.5">
+                <i class="fa-solid fa-arrows-rotate"></i>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+          <div class="overflow-x-auto">
+            <table class="w-full text-xs text-left">
+              <thead class="bg-slate-100 text-slate-600 uppercase tracking-wider font-bold">
+                <tr>
+                  <th class="py-3 px-4">Candidate</th>
+                  <th class="py-3 px-4 text-center">Attempts</th>
+                  <th class="py-3 px-4 text-center">Status</th>
+                  <th class="py-3 px-4">Enrolled</th>
+                  <th class="py-3 px-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="table-students-body" class="divide-y divide-slate-200"></tbody>
             </table>
           </div>
         </div>
@@ -587,6 +640,7 @@
           <div><strong class="text-slate-700">Exam Device:</strong> <span id="modal-device-text" class="text-slate-600">--</span></div>
           <div><strong class="text-slate-700">Client IP:</strong> <span id="modal-ip-text" class="font-mono text-slate-600">--</span></div>
           <div><strong class="text-slate-700">Time Taken:</strong> <span id="modal-time-text" class="text-slate-600">--</span></div>
+          <div><strong class="text-slate-700">Malpractice Telemetry:</strong> <span id="modal-violations-text" class="font-bold text-emerald-700">Clean (0 Tab Switches • 0 Fullscreen Exits)</span></div>
         </div>
 
         <div>
@@ -609,6 +663,102 @@
       </div>
       <div class="px-6 py-3 bg-slate-50 border-t border-slate-200 text-right">
         <button id="btn-dismiss-modal" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-bold rounded-lg transition">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= EDIT TEST SETTINGS MODAL ================= -->
+  <div id="modal-edit-test" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200">
+      <div class="nta-header text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base">Edit Published CBT Paper</h3>
+          <p class="text-xs text-slate-300" id="edit-test-code-label">CBT_CODE</p>
+        </div>
+        <button id="btn-close-edit-test" class="text-slate-300 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <form id="form-edit-test" class="p-6 space-y-4 text-xs">
+        <input type="hidden" id="edit-test-id" />
+        <div>
+          <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Test Title</label>
+          <input type="text" id="edit-test-title" required class="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Duration (Minutes)</label>
+            <input type="number" id="edit-test-duration" min="1" required class="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600" />
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Status</label>
+            <select id="edit-test-active" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900 focus:bg-white focus:outline-none focus:border-sky-600">
+              <option value="1">Published (Visible)</option>
+              <option value="0">Paused (Hidden)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Window Open Time</label>
+            <input type="datetime-local" id="edit-test-wstart" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900" />
+          </div>
+          <div>
+            <label class="block font-bold text-slate-700 uppercase tracking-wider mb-1">Window Close Time</label>
+            <input type="datetime-local" id="edit-test-wend" class="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-lg text-slate-900" />
+          </div>
+        </div>
+        <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-lg p-3">
+          <span class="font-bold text-slate-700">Allow Candidate Retakes</span>
+          <input type="checkbox" id="edit-test-retake" class="w-4 h-4 accent-sky-600" />
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="btn-cancel-edit-test" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 font-bold rounded-lg">Cancel</button>
+          <button type="submit" id="btn-save-edit-test" class="px-5 py-2 bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ================= ADMIN LEADERBOARD MODAL ================= -->
+  <div id="modal-leaderboard" class="hidden fixed inset-0 z-50 modal-backdrop flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+      <div class="nta-header text-white px-6 py-4 flex items-center justify-between">
+        <div>
+          <h3 class="font-bold text-base" id="lb-test-title">Admin Leaderboard</h3>
+          <p class="text-xs text-amber-300 font-semibold">Strictly Admin-Only Peer Ranking &amp; Cohort Metrics</p>
+        </div>
+        <button id="btn-close-leaderboard" class="text-slate-300 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <div class="p-6 overflow-y-auto space-y-4">
+        <div class="grid grid-cols-3 gap-3 text-center text-xs">
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+            <div class="text-slate-500 uppercase font-bold text-[10px]">Total Attempts</div>
+            <div class="text-xl font-extrabold text-slate-900 mt-0.5" id="lb-total-attempts">0</div>
+          </div>
+          <div class="bg-amber-50 border border-amber-200 rounded-xl p-3">
+            <div class="text-amber-700 uppercase font-bold text-[10px]">Top Score</div>
+            <div class="text-xl font-extrabold text-amber-700 mt-0.5" id="lb-top-score">0</div>
+            <div class="text-[10px] text-amber-800 truncate" id="lb-topper-name">--</div>
+          </div>
+          <div class="bg-sky-50 border border-sky-200 rounded-xl p-3">
+            <div class="text-sky-700 uppercase font-bold text-[10px]">Average Score</div>
+            <div class="text-xl font-extrabold text-sky-700 mt-0.5" id="lb-avg-score">0</div>
+          </div>
+        </div>
+        <div class="overflow-x-auto border border-slate-200 rounded-xl">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-100 text-slate-600 uppercase font-bold">
+              <tr>
+                <th class="py-2.5 px-3">Rank</th>
+                <th class="py-2.5 px-3">Candidate</th>
+                <th class="py-2.5 px-3 text-center">Score</th>
+                <th class="py-2.5 px-3 text-center">Accuracy</th>
+                <th class="py-2.5 px-3 text-center">Time</th>
+                <th class="py-2.5 px-3 text-center">Tab Flags</th>
+              </tr>
+            </thead>
+            <tbody id="lb-table-body" class="divide-y divide-slate-200"></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>

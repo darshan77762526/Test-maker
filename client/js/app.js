@@ -87,6 +87,32 @@ window.App = {
     return res;
   },
 
+  async launchTestWindow(testId, isRetake = false) {
+    if (!this.token) {
+      this.toast('Please sign in first.', 'error');
+      return;
+    }
+    // Open window synchronously inside click gesture to avoid iOS/Safari popup blockers
+    const win = window.open('about:blank', '_blank');
+    try {
+      const res = await this.apiFetch(`/api/tests/${testId}/launch-ticket`, { method: 'POST' });
+      const data = await this.safeJson(res);
+      if (!res.ok || !data.ticket) {
+        throw new Error(data.error || 'Could not authorize exam launch');
+      }
+      const tz = new Date().getTimezoneOffset();
+      const targetUrl = `/api/tests/${testId}/run?ticket=${encodeURIComponent(data.ticket)}${isRetake ? '&retake=1' : ''}&tz=${tz}`;
+      if (win && !win.closed) {
+        win.location.href = targetUrl;
+      } else {
+        window.location.href = targetUrl;
+      }
+    } catch (err) {
+      if (win && !win.closed) win.close();
+      this.toast(err.message || 'Launch failed', 'error');
+    }
+  },
+
   startHeartbeat() {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     const checkPing = async () => {
@@ -111,9 +137,9 @@ window.App = {
       } catch (e) {}
     };
 
-    // Run check immediately and every 3 seconds for real-time responsiveness
+    // Adaptive 20-second dashboard heartbeat reduces serverless + Firebase reads cleanly
     checkPing();
-    this.heartbeatTimer = setInterval(checkPing, 3000);
+    this.heartbeatTimer = setInterval(checkPing, 20000);
   },
 
   showSessionTerminated(message, reason) {

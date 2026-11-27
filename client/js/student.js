@@ -31,6 +31,7 @@ window.StudentModule = {
   bindButtons() {
     document.getElementById('btn-refresh-tests')?.addEventListener('click', () => this.loadCatalog());
     document.getElementById('btn-refresh-history')?.addEventListener('click', () => this.loadAttempts());
+    document.getElementById('btn-student-system-check')?.addEventListener('click', () => this.runSystemCheck());
 
     // Refresh test status & attempt history immediately when returning from the exam tab
     document.addEventListener('visibilitychange', () => {
@@ -39,6 +40,25 @@ window.StudentModule = {
         this.loadAttempts(true);
       }
     });
+  },
+
+  async runSystemCheck() {
+    const statusEl = document.getElementById('student-device-info');
+    let camStatus = 'Camera Unavailable';
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        s.getTracks().forEach(t => t.stop());
+        camStatus = 'Camera Ready';
+      }
+    } catch (e) {
+      camStatus = 'Camera Denied/Blocked';
+    }
+    const fsOk = !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+    if (statusEl) {
+      statusEl.innerText = `Resolution: ${window.screen.width}x${window.screen.height} • ${camStatus}`;
+    }
+    App.toast(`System Check: ${camStatus} • Fullscreen ${fsOk ? 'Supported' : 'Limited'}`, camStatus === 'Camera Ready' ? 'success' : 'info');
   },
 
   async loadDashboard() {
@@ -180,12 +200,19 @@ window.StudentModule = {
               <span>Closed</span>
             </button>
           `;
+        } else if (test.allowRetake === false) {
+          retakeBtn = `
+            <button disabled class="py-2 bg-slate-100 text-slate-500 border border-slate-200 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 text-center cursor-not-allowed">
+              <i class="fa-solid fa-lock"></i>
+              <span>1 Attempt</span>
+            </button>
+          `;
         } else {
           retakeBtn = `
-            <a href="/api/tests/${test.id}/run?token=${App.token}&retake=1&tz=${clientTz}" target="_blank" class="py-2 bg-amber-500 hover:bg-amber-600 text-slate-900 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center">
+            <button type="button" onclick="App.launchTestWindow('${test.id}', true)" class="py-2 bg-amber-500 hover:bg-amber-600 text-slate-900 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center cursor-pointer">
               <i class="fa-solid fa-rotate-right"></i>
               <span>Retake</span>
-            </a>
+            </button>
           `;
         }
 
@@ -196,10 +223,10 @@ window.StudentModule = {
               <span class="text-xs font-extrabold ${test.userScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">Score: ${test.userScore !== null ? test.userScore : 0}</span>
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
-              <a href="/api/tests/${test.id}/run?token=${App.token}&tz=${clientTz}" target="_blank" class="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center">
+              <button type="button" onclick="App.launchTestWindow('${test.id}', false)" class="py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm text-center cursor-pointer">
                 <i class="fa-solid fa-square-poll-vertical"></i>
                 <span>Rewatch</span>
-              </a>
+              </button>
               ${retakeBtn}
             </div>
           </div>
@@ -221,10 +248,10 @@ window.StudentModule = {
           `;
         } else {
           actionSection = `
-            <a href="/api/tests/${test.id}/run?token=${App.token}&tz=${clientTz}" target="_blank" class="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-sm transition flex items-center justify-center gap-2">
+            <button type="button" onclick="App.launchTestWindow('${test.id}', false)" class="w-full py-2.5 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs rounded-xl shadow-sm transition flex items-center justify-center gap-2 cursor-pointer">
               <span>Enter CBT Examination</span>
               <i class="fa-solid fa-arrow-right"></i>
-            </a>
+            </button>
           `;
         }
       }
@@ -306,14 +333,14 @@ window.StudentModule = {
             <td class="py-3 px-4 text-center text-slate-600 font-mono text-xs">${timeMins}m</td>
             <td class="py-3 px-4 text-slate-500 text-xs">${new Date(a.submittedAt).toLocaleDateString()} ${new Date(a.submittedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>
             <td class="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-              <a href="/api/tests/${a.testId}/run?token=${App.token}&tz=${new Date().getTimezoneOffset()}" target="_blank" class="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
+              <button type="button" onclick="App.launchTestWindow('${a.testId}', false)" class="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition cursor-pointer">
                 <i class="fa-solid fa-eye"></i>
                 <span>Rewatch</span>
-              </a>
-              <a href="/api/tests/${a.testId}/run?token=${App.token}&retake=1&tz=${new Date().getTimezoneOffset()}" target="_blank" class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition">
+              </button>
+              <button type="button" onclick="App.launchTestWindow('${a.testId}', true)" class="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition cursor-pointer">
                 <i class="fa-solid fa-rotate-right"></i>
                 <span>Retake</span>
-              </a>
+              </button>
             </td>
           </tr>
         `;

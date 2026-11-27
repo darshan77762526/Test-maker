@@ -192,6 +192,10 @@ router.post('/login', parseDevice, async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
+    if (fbUser && fbUser.disabled) {
+      return res.status(403).json({ error: 'Your account has been disabled by the administrator.' });
+    }
+
     const sqliteUserId = user.sqliteId || user.id;
 
     // SINGLE ACTIVE SESSION ENFORCEMENT:
@@ -293,7 +297,10 @@ router.post('/logout', authenticate, async (req, res) => {
     await query.run(
       `UPDATE sessions SET is_active = 0, terminated_reason = 'user_logged_out' WHERE id = ?`,
       [req.session.id]
-    );
+    ).catch(() => {});
+    if (firebaseStore.isAvailable()) {
+      await firebaseStore.logoutSession(req.session.id, req.session.token).catch(() => {});
+    }
     return res.json({ message: 'Successfully logged out' });
   } catch (error) {
     return res.status(500).json({ error: 'Error logging out' });

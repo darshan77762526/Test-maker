@@ -6,6 +6,8 @@
 window.AdminModule = {
   activeSessionsInterval: null,
   selectedUploadFile: null,
+  testsCache: [],
+  studentsCache: [],
 
   init() {
     this.bindTabs();
@@ -34,6 +36,7 @@ window.AdminModule = {
         if (target === 'admin-tab-sessions') this.loadSessions();
         if (target === 'admin-tab-results') this.loadResults();
         if (target === 'admin-tab-tests') this.loadTests();
+        if (target === 'admin-tab-students') this.loadStudents();
         if (target === 'admin-tab-broadcast') this.loadBroadcast();
       });
     });
@@ -42,9 +45,27 @@ window.AdminModule = {
   bindButtons() {
     document.getElementById('btn-refresh-sessions')?.addEventListener('click', () => this.loadSessions());
     document.getElementById('btn-refresh-results')?.addEventListener('click', () => this.loadResults());
+    document.getElementById('btn-refresh-students')?.addEventListener('click', () => this.loadStudents());
+    document.getElementById('admin-student-search')?.addEventListener('input', (e) => this.renderStudents(e.target.value));
 
-    document.getElementById('btn-admin-export-csv')?.addEventListener('click', () => {
-      window.location.href = `/api/admin/export/csv?token=${App.token}`;
+    document.getElementById('btn-admin-export-csv')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/admin/export/csv', {
+          headers: { 'Authorization': 'Bearer ' + App.token }
+        });
+        if (!res.ok) throw new Error('Failed to export CSV');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'CBT_Exam_Results.csv';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (err) {
+        App.toast(err.message || 'CSV export failed', 'error');
+      }
     });
   },
 
@@ -52,10 +73,66 @@ window.AdminModule = {
     const closeBtn = document.getElementById('btn-close-result-modal');
     const dismissBtn = document.getElementById('btn-dismiss-modal');
     const modal = document.getElementById('modal-result-detail');
-
     const closeModal = () => modal?.classList.add('hidden');
     if (closeBtn) closeBtn.addEventListener('click', closeModal);
     if (dismissBtn) dismissBtn.addEventListener('click', closeModal);
+
+    const editModal = document.getElementById('modal-edit-test');
+    const closeEdit = () => editModal?.classList.add('hidden');
+    document.getElementById('btn-close-edit-test')?.addEventListener('click', closeEdit);
+    document.getElementById('btn-cancel-edit-test')?.addEventListener('click', closeEdit);
+    document.getElementById('btn-close-leaderboard')?.addEventListener('click', () => {
+      document.getElementById('modal-leaderboard')?.classList.add('hidden');
+    });
+
+    const editForm = document.getElementById('form-edit-test');
+    if (editForm) {
+      editForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const testId = document.getElementById('edit-test-id').value;
+        const title = document.getElementById('edit-test-title').value.trim();
+        const durationMinutes = document.getElementById('edit-test-duration').value.trim();
+        const isActive = document.getElementById('edit-test-active').value === '1';
+        const allowRetake = document.getElementById('edit-test-retake').checked;
+        const wStartRaw = document.getElementById('edit-test-wstart').value;
+        const wEndRaw = document.getElementById('edit-test-wend').value;
+        const toIso = (val) => {
+          if (!val) return '';
+          const d = new Date(val);
+          return isNaN(d.getTime()) ? val : d.toISOString();
+        };
+
+        const btn = document.getElementById('btn-save-edit-test');
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/admin/tests/${testId}`, {
+            method: 'PATCH',
+            headers: {
+              'Authorization': 'Bearer ' + App.token,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              title,
+              durationMinutes,
+              isActive,
+              allowRetake,
+              windowStart: toIso(wStartRaw),
+              windowEnd: toIso(wEndRaw)
+            })
+          });
+          const data = await App.safeJson(res);
+          if (!res.ok) throw new Error(data.error || 'Update failed');
+          App.toast('Test settings updated!', 'success');
+          closeEdit();
+          this.loadTests();
+          this.loadStats();
+        } catch (err) {
+          App.toast(err.message, 'error');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
   },
 
   readFileText(file) {
@@ -203,6 +280,8 @@ window.AdminModule = {
 
           const hideResultsRadio = document.querySelector('input[name="hideResults"]:checked');
           const hideResultsStudent = hideResultsRadio ? hideResultsRadio.value : '0';
+          const allowRetakeRadio = document.querySelector('input[name="allowRetake"]:checked');
+          const allowRetake = allowRetakeRadio ? allowRetakeRadio.value : '1';
 
           const toIsoUtc = (val) => {
             if (!val) return null;
@@ -233,6 +312,7 @@ window.AdminModule = {
                 title,
                 durationMinutes: durationRaw,
                 hideResultsStudent,
+                allowRetake,
                 windowStart,
                 windowEnd
               })
@@ -254,6 +334,7 @@ window.AdminModule = {
                   title,
                   durationMinutes: durationRaw,
                   hideResultsStudent,
+                  allowRetake,
                   windowStart,
                   windowEnd
                 })
@@ -296,6 +377,7 @@ window.AdminModule = {
                   title,
                   durationMinutes: durationRaw,
                   hideResultsStudent,
+                  allowRetake,
                   windowStart,
                   windowEnd
                 })
@@ -583,6 +665,16 @@ window.AdminModule = {
       document.getElementById('modal-ip-text').innerText = sub.device?.ip || 'N/A';
       document.getElementById('modal-time-text').innerText = `${Math.round(sub.timeTakenSec / 60)} minutes (${sub.timeTakenSec} seconds)`;
 
+      const violEl = document.getElementById('modal-violations-text');
+      if (violEl) {
+        const v = sub.violations || {};
+        const tabs = v.tabSwitches || 0;
+        const fsExits = v.fullscreenExits || 0;
+        const copies = v.copyAttempts || 0;
+        violEl.innerText = `${tabs} Tab Switches • ${fsExits} Fullscreen Exits • ${copies} Copy Attempts`;
+        violEl.className = (tabs > 0 || fsExits > 0 || copies > 0) ? 'font-bold text-red-600' : 'font-bold text-emerald-700';
+      }
+
       const answersList = document.getElementById('modal-answers-list');
       const answersEntries = Object.entries(sub.answers || {});
 
@@ -653,15 +745,19 @@ window.AdminModule = {
       if (!res.ok) throw new Error(data.error);
 
       const tests = data.tests || [];
+      this.testsCache = tests;
       if (tests.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="text-center py-8 text-slate-400">No tests published yet. Upload your first CBT HTML file above!</td></tr>`;
         return;
       }
 
       tbody.innerHTML = tests.map(t => {
-        const policyBadge = t.hideResultsStudent ? 
-          `<button onclick="AdminModule.toggleResultsPolicy(${t.id}, false)" class="px-2 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 font-bold text-[10px] hover:bg-red-100 transition" title="Click to allow students to see results">Admin Only</button>` :
-          `<button onclick="AdminModule.toggleResultsPolicy(${t.id}, true)" class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px] hover:bg-emerald-100 transition" title="Click to hide results from students">Students Can View</button>`;
+        const statusChip = t.isActive === false
+          ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10px]">Paused</span>`
+          : `<span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]">Published</span>`;
+        const retakeChip = t.allowRetake === false
+          ? `<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold text-[10px]">1 Attempt</span>`
+          : `<span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[10px]">Retake On</span>`;
 
         let windowBadge = '<span class="text-slate-400">Anytime</span>';
         if (t.windowStart || t.windowEnd) {
@@ -672,20 +768,32 @@ window.AdminModule = {
 
         return `
           <tr class="hover:bg-slate-50 transition">
-            <td class="py-3 px-4 font-mono font-bold text-slate-700">${t.testCode}</td>
+            <td class="py-3 px-4 font-mono font-bold text-slate-700">
+              <div>${t.testCode}</div>
+              <div class="mt-1">${statusChip}</div>
+            </td>
             <td class="py-3 px-4">
               <div class="font-bold text-slate-900">${t.title}</div>
-              <div class="text-[11px] text-slate-500">${windowBadge}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">${windowBadge}</div>
             </td>
             <td class="py-3 px-4 text-center font-medium">${t.totalQuestions} Qs</td>
             <td class="py-3 px-4 text-center font-medium">${t.durationMinutes}m</td>
-            <td class="py-3 px-4 text-center font-bold text-slate-700">${t.totalAttempts}</td>
-            <td class="py-3 px-4 text-center">${policyBadge}</td>
-            <td class="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-              <a href="/api/tests/${t.id}/run?token=${App.token}&tz=${new Date().getTimezoneOffset()}" target="_blank" class="px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
+            <td class="py-3 px-4 text-center">
+              <div class="font-bold text-slate-800">${t.totalAttempts}</div>
+              <div class="text-[10px] text-slate-400">Avg: ${t.avgScore || 0}</div>
+            </td>
+            <td class="py-3 px-4 text-center space-y-1">${retakeChip}</td>
+            <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+              <button onclick="AdminModule.openLeaderboardModal('${t.id}')" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded transition">
+                Leaderboard
+              </button>
+              <button onclick="AdminModule.openEditTestModal('${t.id}')" class="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[11px] rounded transition">
+                Edit
+              </button>
+              <button onclick="App.launchTestWindow('${t.id}', false)" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded transition">
                 Preview
-              </a>
-              <button onclick="AdminModule.deleteTest(${t.id})" class="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded transition">
+              </button>
+              <button onclick="AdminModule.deleteTest('${t.id}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded transition">
                 Delete
               </button>
             </td>
@@ -694,6 +802,172 @@ window.AdminModule = {
       }).join('');
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="7" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+    }
+  },
+
+  openEditTestModal(testId) {
+    const test = (this.testsCache || []).find(t => String(t.id) === String(testId));
+    if (!test) return;
+    const toLocalInput = (iso) => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    };
+    document.getElementById('edit-test-id').value = test.id;
+    document.getElementById('edit-test-code-label').innerText = `${test.testCode} • ${test.totalQuestions} Questions`;
+    document.getElementById('edit-test-title').value = test.title || '';
+    document.getElementById('edit-test-duration').value = test.durationMinutes || 180;
+    document.getElementById('edit-test-active').value = test.isActive === false ? '0' : '1';
+    document.getElementById('edit-test-retake').checked = test.allowRetake !== false;
+    document.getElementById('edit-test-wstart').value = toLocalInput(test.windowStart);
+    document.getElementById('edit-test-wend').value = toLocalInput(test.windowEnd);
+    document.getElementById('modal-edit-test')?.classList.remove('hidden');
+  },
+
+  async openLeaderboardModal(testId) {
+    const modal = document.getElementById('modal-leaderboard');
+    const tbody = document.getElementById('lb-table-body');
+    if (!modal || !tbody) return;
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center py-8 text-slate-400"><i class="fa-solid fa-spinner fa-spin"></i> Loading rankings...</td></tr>`;
+    modal.classList.remove('hidden');
+
+    try {
+      const res = await fetch(`/api/admin/tests/${testId}/leaderboard`, {
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load leaderboard');
+      document.getElementById('lb-test-title').innerText = `${data.test.title} (${data.test.testCode})`;
+      document.getElementById('lb-total-attempts').innerText = data.summary.totalAttempts;
+      document.getElementById('lb-top-score').innerText = `${data.summary.topScore} / ${data.test.maxMarks}`;
+      document.getElementById('lb-topper-name').innerText = data.summary.topperName || '--';
+      document.getElementById('lb-avg-score').innerText = data.summary.avgScore;
+
+      const list = data.rankings || [];
+      if (list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="6" class="text-center py-8 text-slate-400">No submissions recorded for this paper yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = list.map(r => `
+        <tr class="hover:bg-slate-50">
+          <td class="py-2.5 px-3 font-extrabold text-slate-800">#${r.rank}</td>
+          <td class="py-2.5 px-3">
+            <div class="font-bold text-slate-900">${r.studentName}</div>
+            <div class="text-[10px] text-slate-500">${r.studentEmail}</div>
+          </td>
+          <td class="py-2.5 px-3 text-center font-extrabold ${r.totalScore >= 0 ? 'text-emerald-700' : 'text-red-600'}">${r.totalScore} / ${r.maxMarks}</td>
+          <td class="py-2.5 px-3 text-center font-bold">${r.accuracy}%</td>
+          <td class="py-2.5 px-3 text-center font-mono">${Math.round((r.timeTakenSec || 0) / 60)}m</td>
+          <td class="py-2.5 px-3 text-center font-bold ${r.tabSwitches > 0 ? 'text-red-600' : 'text-emerald-600'}">${r.tabSwitches || 0}</td>
+        </tr>
+      `).join('');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="6" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+    }
+  },
+
+  async loadStudents() {
+    const tbody = document.getElementById('table-students-body');
+    if (!tbody) return;
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-slate-400"><i class="fa-solid fa-spinner fa-spin"></i> Loading candidate roster...</td></tr>`;
+    try {
+      const res = await fetch('/api/admin/students', {
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to load students');
+      this.studentsCache = data.students || [];
+      this.renderStudents(document.getElementById('admin-student-search')?.value || '');
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-6 text-red-500">${err.message}</td></tr>`;
+    }
+  },
+
+  renderStudents(filter = '') {
+    const tbody = document.getElementById('table-students-body');
+    if (!tbody) return;
+    const q = filter.trim().toLowerCase();
+    const list = (this.studentsCache || []).filter(s =>
+      !q || s.name.toLowerCase().includes(q) || s.email.toLowerCase().includes(q)
+    );
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-slate-400">No matching candidates found.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = list.map(s => {
+      const encEmail = encodeURIComponent(s.email);
+      const badge = s.disabled
+        ? `<span class="px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold text-[10px]">Disabled</span>`
+        : `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-bold text-[10px]">Active</span>`;
+      return `
+        <tr class="hover:bg-slate-50">
+          <td class="py-3 px-4">
+            <div class="font-bold text-slate-900">${s.name}</div>
+            <div class="text-[11px] text-slate-500">${s.email}</div>
+          </td>
+          <td class="py-3 px-4 text-center font-bold text-slate-700">${s.attemptsCount || 0}</td>
+          <td class="py-3 px-4 text-center">${badge}</td>
+          <td class="py-3 px-4 text-slate-500 text-[11px]">${s.createdAt ? new Date(s.createdAt).toLocaleDateString() : '--'}</td>
+          <td class="py-3 px-4 text-right space-x-1 whitespace-nowrap">
+            <button onclick="AdminModule.resetStudentPassword('${encEmail}')" class="px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold text-[11px] rounded">Reset Pass</button>
+            <button onclick="AdminModule.toggleStudentStatus('${encEmail}', ${!s.disabled})" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[11px] rounded">${s.disabled ? 'Enable' : 'Disable'}</button>
+            <button onclick="AdminModule.deleteStudent('${encEmail}')" class="px-2 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold text-[11px] rounded">Delete</button>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  },
+
+  async resetStudentPassword(encEmail) {
+    const email = decodeURIComponent(encEmail);
+    const newPassword = prompt(`Enter new password (min 6 chars) for ${email}:`);
+    if (!newPassword) return;
+    try {
+      const res = await fetch(`/api/admin/students/${encEmail}/password`, {
+        method: 'PATCH',
+        headers: { 'Authorization': 'Bearer ' + App.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ newPassword })
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error);
+      App.toast(data.message, 'success');
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+  },
+
+  async toggleStudentStatus(encEmail, disabled) {
+    try {
+      const res = await fetch(`/api/admin/students/${encEmail}/status`, {
+        method: 'PATCH',
+        headers: { 'Authorization': 'Bearer ' + App.token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ disabled })
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error);
+      App.toast(data.message, 'info');
+      this.loadStudents();
+    } catch (err) {
+      App.toast(err.message, 'error');
+    }
+  },
+
+  async deleteStudent(encEmail) {
+    const email = decodeURIComponent(encEmail);
+    if (!confirm(`Permanently delete student account ${email}?`)) return;
+    try {
+      const res = await fetch(`/api/admin/students/${encEmail}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error);
+      App.toast(data.message, 'success');
+      this.loadStudents();
+      this.loadStats();
+    } catch (err) {
+      App.toast(err.message, 'error');
     }
   },
 

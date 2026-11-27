@@ -97,6 +97,7 @@ async function initDatabase() {
       total_questions INTEGER DEFAULT 0,
       subjects TEXT DEFAULT '[]',
       hide_results_student INTEGER DEFAULT 0,
+      allow_retake INTEGER DEFAULT 1,
       is_active INTEGER DEFAULT 1,
       window_start DATETIME,
       window_end DATETIME,
@@ -117,6 +118,7 @@ async function initDatabase() {
       time_taken_sec INTEGER DEFAULT 0,
       answers_json TEXT,
       proctoring_photos TEXT,
+      violations_json TEXT,
       device_info TEXT,
       submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -143,7 +145,9 @@ async function initDatabase() {
   // Safe table migrations for existing databases
   await query.exec(`ALTER TABLE tests ADD COLUMN window_start DATETIME`).catch(() => {});
   await query.exec(`ALTER TABLE tests ADD COLUMN window_end DATETIME`).catch(() => {});
+  await query.exec(`ALTER TABLE tests ADD COLUMN allow_retake INTEGER DEFAULT 1`).catch(() => {});
   await query.exec(`ALTER TABLE submissions ADD COLUMN proctoring_photos TEXT`).catch(() => {});
+  await query.exec(`ALTER TABLE submissions ADD COLUMN violations_json TEXT`).catch(() => {});
 
   // Seed administrator if configured in environment
   const adminEmail = process.env.ADMIN_EMAIL ? process.env.ADMIN_EMAIL.toLowerCase().trim() : null;
