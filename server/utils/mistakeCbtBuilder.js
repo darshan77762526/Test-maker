@@ -13,7 +13,10 @@ function escapeHtml(str) {
 }
 
 function safeJsonEmbed(data) {
-  return JSON.stringify(data).replace(/<\/script/gi, '<\\/script');
+  return JSON.stringify(data)
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', filters = {} }) {
@@ -36,12 +39,17 @@ function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', fi
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background: #f1f5f9; color: #0f172a; }
+    .hidden { display: none !important; }
     .nta-header { background: linear-gradient(135deg, #0f172a 0%, #0c4a6e 100%); }
     .q-img { max-width: 100%; max-height: 360px; object-fit: contain; display: block; margin: 0 auto; }
-    .opt-card { transition: all 0.14s ease; }
+    .opt-card { width: 100%; text-align: left; padding: 14px; border-radius: 12px; border: 2px solid #e2e8f0; background: #ffffff; display: flex; align-items: center; gap: 12px; cursor: pointer; touch-action: manipulation; transition: all 0.14s ease; }
     .opt-card:hover { border-color: #0284c7; background: #f0f9ff; }
-    .opt-card.selected { border-color: #0284c7; background: #e0f2fe; box-shadow: 0 0 0 1px #0284c7; }
-    .keypad-btn { padding: 10px 0; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; font-weight: 800; font-size: 16px; cursor: pointer; }
+    .opt-card.selected { border-color: #0284c7 !important; background: #e0f2fe !important; box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.25); }
+    .opt-card * { pointer-events: none; }
+    .opt-badge { width: 28px; height: 28px; border-radius: 9999px; border: 2px solid #cbd5e1; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 12px; flex-shrink: 0; color: #475569; background: #ffffff; }
+    .opt-card.selected .opt-badge { border-color: #0284c7; background: #0284c7; color: #ffffff; }
+    .opt-img { max-width: 100%; max-height: 140px; object-fit: contain; display: block; border-radius: 6px; }
+    .keypad-btn { padding: 10px 0; border-radius: 8px; border: 1px solid #cbd5e1; background: #ffffff; font-weight: 800; font-size: 16px; cursor: pointer; touch-action: manipulation; }
     .keypad-btn:hover { background: #e2e8f0; }
     .pal-btn { width: 34px; height: 34px; border-radius: 8px; font-weight: 800; font-size: 12px; border: 1.5px solid #cbd5e1; cursor: pointer; }
     .pal-active { outline: 2.5px solid #0284c7; outline-offset: 2px; }
@@ -316,12 +324,35 @@ function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', fi
       });
     }
 
+    function renderMcqOptions(q) {
+      const listEl = document.getElementById('mcq-list');
+      listEl.innerHTML = '';
+      const opts = (Array.isArray(q.options) && q.options.length > 0)
+        ? q.options
+        : [{ label: '1', text: 'Option (A)' }, { label: '2', text: 'Option (B)' }, { label: '3', text: 'Option (C)' }, { label: '4', text: 'Option (D)' }];
+      opts.forEach((opt, i) => {
+        const isObj = opt && typeof opt === 'object';
+        const lbl = isObj ? String(opt.label ?? opt.key ?? (i + 1)) : String(i + 1);
+        const imgSrc = isObj ? (opt.img || opt.image || '') : '';
+        const txtHtml = isObj ? (opt.text || opt.html || '') : String(opt);
+        let bodyHtml = '';
+        if (txtHtml) bodyHtml += '<div class="text-sm text-slate-900">' + txtHtml + '</div>';
+        if (imgSrc) bodyHtml += '<img src="' + esc(imgSrc) + '" class="opt-img mt-1" alt="Option ' + esc(lbl) + '" />';
+        if (!bodyHtml) bodyHtml = '<div class="text-sm text-slate-900">Option ' + esc(lbl) + '</div>';
+
+        const isSel = state.draftResp !== null && state.draftResp !== undefined && String(state.draftResp) === lbl;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-opt-label', lbl);
+        btn.className = 'opt-card' + (isSel ? ' selected' : '');
+        btn.innerHTML = '<span class="opt-badge">' + esc(lbl) + '</span><div class="flex-1 min-w-0">' + bodyHtml + '</div>';
+        listEl.appendChild(btn);
+      });
+    }
+
     function renderQuestion() {
       const q = QUESTIONS[state.currentIdx];
       if (!q) return;
-      const entry = state.answers[q.num];
-      if (entry.status === 'not_visited') entry.status = 'not_answered';
-      state.draftResp = entry.response;
 
       document.getElementById('q-num-lbl').textContent = 'Question ' + (state.currentIdx + 1) + ' of ' + QUESTIONS.length;
       document.getElementById('q-sub-lbl').textContent = q.subject || 'General';
@@ -345,25 +376,7 @@ function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', fi
       } else {
         numBox.classList.add('hidden');
         mcqBox.classList.remove('hidden');
-        const listEl = document.getElementById('mcq-list');
-        listEl.innerHTML = '';
-        const opts = (Array.isArray(q.options) && q.options.length > 0)
-          ? q.options
-          : [{ label: '1', text: 'Option (A)' }, { label: '2', text: 'Option (B)' }, { label: '3', text: 'Option (C)' }, { label: '4', text: 'Option (D)' }];
-        opts.forEach((opt, i) => {
-          const lbl = typeof opt === 'object' ? (opt.label || String(i + 1)) : String(i + 1);
-          const txt = typeof opt === 'object' ? (opt.text || ('Option ' + lbl)) : String(opt);
-          const isSel = state.draftResp !== null && String(state.draftResp) === String(lbl);
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'opt-card text-left p-3.5 rounded-xl border-2 flex items-center gap-3 cursor-pointer ' + (isSel ? 'selected' : 'border-slate-200 bg-white');
-          btn.innerHTML = '<span class="w-7 h-7 rounded-full border-2 flex items-center justify-center font-bold text-xs shrink-0 ' + (isSel ? 'border-sky-600 bg-sky-600 text-white' : 'border-slate-300 text-slate-600') + '">' + esc(lbl) + '</span><div class="text-sm text-slate-900">' + txt + '</div>';
-          btn.addEventListener('click', () => {
-            state.draftResp = lbl;
-            renderQuestion();
-          });
-          listEl.appendChild(btn);
-        });
+        renderMcqOptions(q);
       }
       updateQTimerUI();
       renderPalette();
@@ -381,6 +394,13 @@ function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', fi
     function visit(idx) {
       if (idx < 0 || idx >= QUESTIONS.length) return;
       state.currentIdx = idx;
+      const q = QUESTIONS[state.currentIdx];
+      if (q && state.answers[q.num]) {
+        if (state.answers[q.num].status === 'not_visited') state.answers[q.num].status = 'not_answered';
+        state.draftResp = state.answers[q.num].response;
+      } else {
+        state.draftResp = null;
+      }
       renderQuestion();
     }
 
@@ -465,8 +485,18 @@ function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', fi
       state.screen = 'exam';
       document.getElementById('view-instructions').classList.add('hidden');
       document.getElementById('view-exam').classList.remove('hidden');
-      renderQuestion();
+      visit(0);
       startClock();
+    });
+    document.getElementById('mcq-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('.opt-card');
+      if (!btn) return;
+      const lbl = btn.getAttribute('data-opt-label');
+      if (lbl === null) return;
+      state.draftResp = lbl;
+      document.getElementById('mcq-list').querySelectorAll('.opt-card').forEach(b => {
+        b.classList.toggle('selected', b === btn);
+      });
     });
     document.getElementById('sel-qtarget').addEventListener('change', (e) => {
       state.qTargetSec = Number(e.target.value) || 120;
@@ -479,7 +509,15 @@ function buildMistakeMiniCbtHtml({ questions = [], studentName = 'Candidate', fi
       const k = b.getAttribute('data-k');
       if (k === 'CLR') inp.value = '';
       else if (k === 'DEL') inp.value = inp.value.slice(0, -1);
+      else if (k === '-') { if (inp.value === '') inp.value = '-'; }
+      else if (k === '.') { if (!inp.value.includes('.')) inp.value += '.'; }
       else inp.value += k;
+      state.draftResp = inp.value.trim() || null;
+    });
+    document.getElementById('sa-input').addEventListener('input', (e) => {
+      const cleaned = e.target.value.replace(/[^0-9.-]/g, '');
+      if (cleaned !== e.target.value) e.target.value = cleaned;
+      state.draftResp = cleaned.trim() || null;
     });
     document.getElementById('btn-save-next').addEventListener('click', () => {
       const v = readDraft();
