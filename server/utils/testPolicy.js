@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { query } = require('../db');
 const firebaseStore = require('../firebase');
 const {
   extractAnswerKeyMap,
@@ -183,6 +184,40 @@ function deleteLocalRequestPdf(requestId) {
   } catch (e) {}
 }
 
+async function getBooleanSetting(key, defaultVal = false) {
+  const cleanKey = String(key || '').trim();
+  if (!cleanKey) return defaultVal;
+  if (firebaseStore.isAvailable()) {
+    const fbVal = await firebaseStore.getSystemSetting(cleanKey);
+    if (fbVal !== undefined && fbVal !== null) {
+      if (typeof fbVal === 'boolean') return fbVal;
+      if (typeof fbVal === 'object' && fbVal.value !== undefined) {
+        return fbVal.value === true || fbVal.value === 1 || fbVal.value === '1' || fbVal.value === 'true';
+      }
+      return fbVal === 1 || fbVal === '1' || fbVal === 'true';
+    }
+  }
+  const row = await query.get(`SELECT value FROM system_config WHERE key = ?`, [cleanKey]).catch(() => null);
+  if (row && row.value !== undefined && row.value !== null) {
+    return row.value === '1' || row.value === 'true' || row.value === 1;
+  }
+  return defaultVal;
+}
+
+async function setBooleanSetting(key, enabled) {
+  const cleanKey = String(key || '').trim();
+  const flag = Boolean(enabled);
+  if (!cleanKey) return flag;
+  await query.run(
+    `INSERT OR REPLACE INTO system_config (key, value) VALUES (?, ?)`,
+    [cleanKey, flag ? '1' : '0']
+  ).catch(() => {});
+  if (firebaseStore.isAvailable()) {
+    await firebaseStore.setSystemSetting(cleanKey, flag).catch(() => {});
+  }
+  return flag;
+}
+
 module.exports = {
   uploadDir,
   parseTargetBatches,
@@ -194,5 +229,7 @@ module.exports = {
   getIstDayKey,
   saveLocalRequestPdf,
   loadLocalRequestPdf,
-  deleteLocalRequestPdf
+  deleteLocalRequestPdf,
+  getBooleanSetting,
+  setBooleanSetting
 };

@@ -22,7 +22,8 @@ let isInitialized = false;
 // Short-lived per-container memory cache to drastically cut Firebase RTDB bandwidth on frequent reads
 const memoryCache = {
   broadcast: { val: undefined, exp: 0 },
-  testsList: { val: null, exp: 0 }
+  testsList: { val: null, exp: 0 },
+  config: {}
 };
 
 function initFirebase() {
@@ -894,6 +895,35 @@ const firebaseStore = {
       rtdb.ref(`cbt/test_requests/${safeKey(requestId)}`).remove().catch(() => {}),
       rtdb.ref(`cbt/request_pdfs/${safeKey(requestId)}`).remove().catch(() => {})
     ]);
+  },
+
+  // Global System Settings (cbt/config)
+  async getSystemSetting(key) {
+    const rtdb = initFirebase();
+    const k = safeKey(key);
+    if (!rtdb || !k) return undefined;
+    const cached = memoryCache.config[k];
+    if (cached && Date.now() < cached.exp) return cached.val;
+    try {
+      const snap = await rtdb.ref(`cbt/config/${k}`).once('value');
+      const val = snap.exists() ? snap.val() : undefined;
+      memoryCache.config[k] = { val, exp: Date.now() + 3000 };
+      return val;
+    } catch (e) {
+      return undefined;
+    }
+  },
+
+  async setSystemSetting(key, value) {
+    const rtdb = initFirebase();
+    const k = safeKey(key);
+    if (!rtdb || !k) return;
+    try {
+      await rtdb.ref(`cbt/config/${k}`).set(value);
+      memoryCache.config[k] = { val: value, exp: Date.now() + 3000 };
+    } catch (e) {
+      console.error('[Firebase] setSystemSetting error:', e.message);
+    }
   }
 };
 

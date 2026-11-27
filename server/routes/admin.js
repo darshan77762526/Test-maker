@@ -22,7 +22,9 @@ const {
   loadTestHtml,
   loadTestGradingContext,
   loadLocalRequestPdf,
-  deleteLocalRequestPdf
+  deleteLocalRequestPdf,
+  getBooleanSetting,
+  setBooleanSetting
 } = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
 
@@ -1340,6 +1342,36 @@ router.get('/broadcast', async (req, res) => {
     return res.json({ broadcast });
   } catch (e) {
     return res.status(500).json({ error: 'Failed to retrieve broadcast' });
+  }
+});
+
+/**
+ * Global Admin Settings (Post-Submit Anti-Cheat Proof Popup toggle)
+ */
+router.get('/settings', async (req, res) => {
+  try {
+    const postSubmitProofPopup = await getBooleanSetting('post_submit_proof_popup', false);
+    return res.json({ postSubmitProofPopup });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to retrieve admin settings' });
+  }
+});
+
+router.patch('/settings', async (req, res) => {
+  try {
+    const { postSubmitProofPopup } = req.body || {};
+    if (postSubmitProofPopup === undefined) {
+      return res.status(400).json({ error: 'Missing setting value' });
+    }
+    const enabled = await setBooleanSetting('post_submit_proof_popup', Boolean(postSubmitProofPopup));
+    return res.json({
+      message: enabled
+        ? 'Post-Submit Proof Popup enabled for all candidate test submissions'
+        : 'Post-Submit Proof Popup disabled — normal submission flow restored',
+      postSubmitProofPopup: enabled
+    });
+  } catch (e) {
+    return res.status(500).json({ error: 'Failed to update admin settings' });
   }
 });
 

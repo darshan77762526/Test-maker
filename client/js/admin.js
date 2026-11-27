@@ -55,6 +55,7 @@ window.AdminModule = {
       document.getElementById('upload-fulfill-banner')?.classList.add('hidden');
     });
     document.getElementById('admin-student-search')?.addEventListener('input', (e) => this.renderStudents(e.target.value));
+    document.getElementById('admin-toggle-cheat-proof')?.addEventListener('change', (e) => this.toggleCheatProofPopup(e.target.checked));
 
     document.getElementById('btn-admin-export-csv')?.addEventListener('click', async () => {
       try {
@@ -534,8 +535,11 @@ window.AdminModule = {
   },
 
   async loadDashboard() {
-    await this.loadStats();
-    await this.loadSessions();
+    await Promise.all([
+      this.loadSettings(),
+      this.loadStats(),
+      this.loadSessions()
+    ]);
 
     if (this.activeSessionsInterval) clearInterval(this.activeSessionsInterval);
     this.activeSessionsInterval = setInterval(() => {
@@ -545,6 +549,56 @@ window.AdminModule = {
         this.loadStats();
       }
     }, 15000);
+  },
+
+  applyCheatProofUi(enabled) {
+    const chk = document.getElementById('admin-toggle-cheat-proof');
+    const badge = document.getElementById('admin-proof-status-badge');
+    if (chk) chk.checked = Boolean(enabled);
+    if (badge) {
+      if (enabled) {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200';
+        badge.innerText = 'ON (Proof Popup Active)';
+      } else {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200';
+        badge.innerText = 'OFF (Normal)';
+      }
+    }
+  },
+
+  async loadSettings() {
+    try {
+      const res = await fetch('/api/admin/settings', {
+        headers: { 'Authorization': 'Bearer ' + App.token }
+      });
+      if (!res.ok) return;
+      const data = await App.safeJson(res);
+      this.applyCheatProofUi(Boolean(data.postSubmitProofPopup));
+    } catch (e) {}
+  },
+
+  async toggleCheatProofPopup(enabled) {
+    const chk = document.getElementById('admin-toggle-cheat-proof');
+    if (chk) chk.disabled = true;
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: {
+          'Authorization': 'Bearer ' + App.token,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ postSubmitProofPopup: Boolean(enabled) })
+      });
+      const data = await App.safeJson(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to update setting');
+      this.applyCheatProofUi(Boolean(data.postSubmitProofPopup));
+      App.toast(data.message || 'Setting updated', data.postSubmitProofPopup ? 'success' : 'info');
+    } catch (err) {
+      this.applyCheatProofUi(!enabled);
+      App.toast(err.message || 'Could not update setting', 'error');
+    } finally {
+      if (chk) chk.disabled = false;
+    }
   },
 
   async loadStats() {

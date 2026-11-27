@@ -231,6 +231,79 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     color: #ffffff;
     font-family: 'Inter', system-ui, sans-serif;
   }
+  #cbt-cheat-proof-modal {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 1000010;
+    background: rgba(15, 23, 42, 0.82);
+    backdrop-filter: blur(5px);
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    font-family: 'Inter', system-ui, sans-serif;
+  }
+  #cbt-cheat-proof-card {
+    background: #ffffff;
+    border: 2px solid #10b981;
+    border-radius: 20px;
+    max-width: 560px;
+    width: 100%;
+    padding: 24px;
+    box-shadow: 0 25px 60px rgba(15, 23, 42, 0.45);
+    text-align: center;
+    color: #0f172a;
+  }
+  .cbt-proof-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    margin: 16px 0;
+  }
+  .cbt-proof-slot {
+    border: 1px solid #cbd5e1;
+    background: #f8fafc;
+    border-radius: 12px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .cbt-proof-img {
+    width: 100%;
+    height: 150px;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #0f172a;
+  }
+  .cbt-proof-fallback {
+    width: 100%;
+    height: 150px;
+    border-radius: 8px;
+    border: 1px dashed #cbd5e1;
+    background: #f1f5f9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: #64748b;
+    padding: 8px;
+  }
+  .cbt-proof-btn {
+    width: 100%;
+    padding: 11px 16px;
+    border-radius: 12px;
+    border: none;
+    background: #059669;
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .cbt-proof-btn:hover { background: #047857; }
   .cbt-bm-controls {
     display: inline-flex;
     align-items: center;
@@ -438,6 +511,24 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   </div>
 </div>
 
+<div id="cbt-cheat-proof-modal">
+  <div id="cbt-cheat-proof-card">
+    <div style="display:inline-block; background:#dcfce7; color:#166534; font-size:11px; font-weight:800; letter-spacing:0.08em; padding:5px 14px; border-radius:9999px; border:1px solid #86efac;">
+      PROCTORING VERIFICATION COMPLETE
+    </div>
+    <h2 id="cbt-proof-headline" style="font-size:20px; font-weight:900; color:#065f46; margin:14px 0 6px 0; line-height:1.3;">
+      Congratulation for not being done cheating in the test
+    </h2>
+    <p style="font-size:12px; color:#475569; margin:0;">
+      ${safeUserName} &bull; ${safeRollNo} &bull; Captured Identity Proof Frames
+    </p>
+    <div id="cbt-proof-photos-grid" class="cbt-proof-grid"></div>
+    <button type="button" id="btn-close-cheat-proof" class="cbt-proof-btn">
+      Continue to Scorecard
+    </button>
+  </div>
+</div>
+
 <div id="cbt-bridge-overlay" onclick="localStorage.clear(); window.location.href='/#/login';" style="cursor:pointer;">
   <div class="cbt-bridge-card" onclick="localStorage.clear(); window.location.href='/#/login';" style="border: 2px solid #ef4444; border-radius: 24px; padding: 40px 32px; box-shadow: 0 25px 60px rgba(239, 68, 68, 0.4); max-width: 520px; width: 90%; background: #0f172a; cursor: pointer;">
     <div class="cbt-bridge-badge" id="cbt-overlay-badge" style="background: #ef4444; font-size: 12px; font-weight: 900; letter-spacing: 0.12em; padding: 8px 20px; border-radius: 9999px;">SESSION TERMINATED</div>
@@ -459,6 +550,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
   const PAST_SUMMARY = ${safePastSummary};
   const SERVER_GRADED = ${safeServerGraded};
   const PRACTICE_MODE = ${Boolean(meta.practiceMode)};
+  const SHOW_CHEAT_PROOF_POPUP = ${Boolean(meta.showCheatProofPopup)};
   const HAS_NATIVE_Q_TIMER = !!document.getElementById('q-timer-pill');
   const ERROR_TAGS = ['Silly Mistake', 'Concept Gap', 'Formula Forgot', 'Time Pressure', 'Calculation Error'];
   const ALLOW_RETAKE = ${safeAllowRetake};
@@ -1330,6 +1422,69 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       .replace(/"/g, '&quot;');
   }
 
+  function showCheatProofModal(snapshots) {
+    const modal = document.getElementById('cbt-cheat-proof-modal');
+    const grid = document.getElementById('cbt-proof-photos-grid');
+    if (!modal || !grid) return;
+
+    const list = Array.isArray(snapshots)
+      ? snapshots.filter(s => s && typeof s.photo === 'string' && s.photo.startsWith('data:image/'))
+      : [];
+    const chosen = list.length >= 2
+      ? [list[0], list[list.length - 1]]
+      : list.length === 1
+        ? [list[0], null]
+        : [null, null];
+    const labels = ['Proof Image 1 (Test Start)', 'Proof Image 2 (Test Submit)'];
+
+    grid.innerHTML = '';
+    chosen.forEach((snap, idx) => {
+      const slot = document.createElement('div');
+      slot.className = 'cbt-proof-slot';
+
+      const cap = document.createElement('div');
+      cap.style.cssText = 'font-size:11px; font-weight:700; color:#334155;';
+      cap.textContent = labels[idx] || ('Proof Image ' + (idx + 1));
+
+      if (snap && snap.photo) {
+        const img = document.createElement('img');
+        img.className = 'cbt-proof-img';
+        img.alt = labels[idx];
+        img.src = snap.photo;
+        slot.appendChild(img);
+      } else {
+        const fb = document.createElement('div');
+        fb.className = 'cbt-proof-fallback';
+        fb.textContent = 'Camera frame not captured';
+        slot.appendChild(fb);
+      }
+
+      slot.appendChild(cap);
+      if (snap && snap.timestamp) {
+        const tsEl = document.createElement('div');
+        tsEl.style.cssText = 'font-size:10px; color:#64748b; font-family:monospace;';
+        try { tsEl.textContent = new Date(snap.timestamp).toLocaleTimeString(); } catch (e) {}
+        slot.appendChild(tsEl);
+      }
+      grid.appendChild(slot);
+    });
+
+    const closeBtn = document.getElementById('btn-close-cheat-proof');
+    if (closeBtn && !closeBtn._cbtBound) {
+      closeBtn._cbtBound = true;
+      closeBtn.addEventListener('click', () => {
+        modal.style.display = 'none';
+      });
+    }
+    if (!modal._cbtBackdropBound) {
+      modal._cbtBackdropBound = true;
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+      });
+    }
+    modal.style.display = 'flex';
+  }
+
   // Ensure displayed scorecard reflects custom marking schemes, bonus drops & subject breakdown
   function applyServerSummaryToScorecard(summary) {
     if (!summary) return;
@@ -1627,6 +1782,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
     } catch (err) {}
 
     let resSummary = null;
+    let showCheatProofOnSubmit = SHOW_CHEAT_PROOF_POPUP;
     try {
       const res = await fetch('/api/tests/' + TEST_ID + '/submit', {
         method: 'POST',
@@ -1650,6 +1806,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       let resData = {};
       try { resData = raw ? JSON.parse(raw) : {}; } catch (e) {}
 
+      if (resData && typeof resData.showCheatProofPopup === 'boolean') {
+        showCheatProofOnSubmit = resData.showCheatProofPopup;
+      }
       if (resData && (resData.answerKey || resData.solImgMap || resData.solutionMap)) {
         hydrateQuestionsFromKey(
           resData.answerKey,
@@ -1669,6 +1828,9 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       enforceStrictModeUi(false);
       invokeNativeResultsOrSubmit(resSummary);
       showSyncToast('✓ Attempt Graded & Saved to Cloud Portal');
+      if (showCheatProofOnSubmit && !PAST_ANSWERS) {
+        showCheatProofModal(proctoringSnapshots);
+      }
     }
   }
 
@@ -1841,6 +2003,7 @@ function createBridgeScript(testId, userToken, userName, pastSubmission = null, 
       if (typeof window.startTimer === 'function') window.startTimer();
       if (!PRACTICE_MODE) enforceStrictModeUi(true);
       syncPerQuestionTimer();
+      if (proctoringSnapshots.length === 0) captureSilentSnapshot('exam_entry');
       showSyncToast('↻ Restored saved answers & timer from previous session');
       return true;
     } catch (e) {

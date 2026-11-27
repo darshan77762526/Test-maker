@@ -20,7 +20,8 @@ const {
   loadTestHtml,
   loadTestGradingContext,
   getIstDayKey,
-  saveLocalRequestPdf
+  saveLocalRequestPdf,
+  getBooleanSetting
 } = require('../utils/testPolicy');
 const firebaseStore = require('../firebase');
 
@@ -1444,6 +1445,8 @@ router.get('/:id/run', authenticate, async (req, res) => {
       }
     }
 
+    const showCheatProofPopup = await getBooleanSetting('post_submit_proof_popup', false);
+
     const bridgeCode = createBridgeScript(
       test.id,
       req.session.token,
@@ -1452,6 +1455,7 @@ router.get('/:id/run', authenticate, async (req, res) => {
       {
         serverGraded,
         practiceMode: isPracticeMode,
+        showCheatProofPopup,
         rollNo: `NTA-${String(req.user.id).slice(-6)}`,
         testCode: test.test_code,
         durationMinutes: test.duration_minutes,
@@ -1607,6 +1611,8 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       firebaseStore.deleteDraft(cleanEmail, test?.id || testId).catch(() => {});
     }
 
+    const showCheatProofPopup = await getBooleanSetting('post_submit_proof_popup', false);
+
     return res.json({
       message: 'Submission successfully recorded and verified',
       submissionId,
@@ -1616,6 +1622,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
       unattemptedCount,
       maxMarks,
       accuracy,
+      showCheatProofPopup,
       answerKey: gradedAnswerKey,
       solImgMap: gradedSolImgMap,
       solutionMap: gradedSolutionMap,
@@ -1628,6 +1635,7 @@ router.post('/:id/submit', authenticate, async (req, res) => {
         unattemptedCount,
         maxMarks,
         accuracy,
+        showCheatProofPopup,
         solImgMap: gradedSolImgMap,
         solutionMap: gradedSolutionMap,
         subjectStats,
